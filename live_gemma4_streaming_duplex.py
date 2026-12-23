@@ -1726,31 +1726,17 @@ def run_live(args: argparse.Namespace) -> None:
     is_ducked = False
     last_user_voice_t = time.monotonic()
 
-    # v14 Speculative Listening background draft thread state
-    spec_thread: Optional[threading.Thread] = None
-    spec_abort_ev = threading.Event()
-    spec_stop_keep_ev = threading.Event()
+    # v14 Speculative Listening state (runs strictly on main thread -> same MLX Metal stream!)
     spec_started_for_pause = False
 
     def _cancel_and_rollback_spec() -> None:
-        nonlocal spec_thread, spec_started_for_pause
-        if spec_thread is not None:
-            spec_abort_ev.set()
-            spec_thread.join()
-            spec_thread = None
+        nonlocal spec_started_for_pause
         if engine.has_active_speculative_draft:
             engine.abort_speculative_draft()
-        spec_abort_ev.clear()
-        spec_stop_keep_ev.clear()
         spec_started_for_pause = False
 
     def _finish_spec_keep_draft() -> None:
-        nonlocal spec_thread
-        if spec_thread is not None:
-            spec_stop_keep_ev.set()
-            spec_thread.join()
-            spec_thread = None
-        spec_stop_keep_ev.clear()
+        engine.finalize_speculative_draft()
 
     _drain_mic_queue()
     last_spoken_lang = args.lang if args.lang != "auto" else "en"
@@ -1862,9 +1848,18 @@ def run_live(args: argparse.Namespace) -> None:
                         })
 
             # 2. Pull incoming 16 kHz hardware-AEC mic frames
+            #    (While v14 is drafting during idle silence, step 1 token ~= 24 ms on main thread between frames!)
+            spec_actively_stepping = (
+                in_speech
+                and engine.has_active_speculative_draft
+                and not engine.speculative_draft_done
+                and vad_buf.size < VAD_CHUNK_SAMPLES
+            )
             try:
-                raw_pcm, hw_playing, chunk_ts = mic_q.get(timeout=0.02)
+                raw_pcm, hw_playing, chunk_ts = mic_q.get(timeout=0.002 if spec_actively_stepping else 0.02)
             except queue.Empty:
+                if spec_actively_stepping:
+                    engine.step_speculative_draft()
                 continue
 
             vad_buf = np.concatenate([vad_buf, raw_pcm])
@@ -1978,8 +1973,6 @@ def run_live(args: argparse.Namespace) -> None:
 
                             engine.begin_user_audio_turn(prefix_text=turn_prefix)
                             spec_started_for_pause = False
-                            spec_abort_ev.clear()
-                            spec_stop_keep_ev.clear()
                             pre_roll.clear()
                             pcm_accum = [agc.process(ov_pcm)]
                             continue
@@ -2051,8 +2044,6 @@ def run_live(args: argparse.Namespace) -> None:
 
                         engine.begin_user_audio_turn(prefix_text=turn_prefix)
                         spec_started_for_pause = False
-                        spec_abort_ev.clear()
-                        spec_stop_keep_ev.clear()
                         # Stream pre-roll immediately into causal Conformer + L0..23 (with causal AGC)!
                         init_pcm = agc.process(np.concatenate(list(pre_roll)))
                         pre_roll.clear()
@@ -2075,7 +2066,7 @@ def run_live(args: argparse.Namespace) -> None:
                     if keep_speech:
                         # v14: User resumed talking -> instantly abort & roll back any speculative draft (<0.3 ms)
                         # while stashing its tokens + runner-up branch into HypothesisPool for later verification!
-                        if spec_thread is not None or engine.has_active_speculative_draft:
+                        if engine.has_active_speculative_draft or spec_started_for_pause:
                             _cancel_and_rollback_spec()
                         # If user paused >= 160 ms (5 frames) and resumed talking, mark a mid-thought pause!
                         if silence_frames >= 5:
@@ -2102,7 +2093,6 @@ def run_live(args: argparse.Namespace) -> None:
                     buffered_samples = sum(x.size for x in pcm_accum)
                     if (
                         buffered_samples >= int(MIC_SR * args.chunk_ms / 1000)
-                        and spec_thread is None
                         and not engine.has_active_speculative_draft
                     ):
                         chunk = np.concatenate(pcm_accum)
@@ -2125,14 +2115,15 @@ def run_live(args: argparse.Namespace) -> None:
                         )
                         silence_end_frames = max(silence_end_frames, int(round(eff_ep_ms / 32.0)))
 
-                    # v14 Speculative Listening: once trailing silence reaches 224 ms (frame 7), Metal GPU is
-                    # completely idle until endpointing — pre-decode the reply under the silence hypothesis!
+                    # v14 Speculative Listening (single-thread incremental on main MLX stream!):
+                    # Once trailing silence reaches 224 ms (frame 7), Metal GPU is idle until endpointing —
+                    # begin pre-decoding on the main thread, then step 1 token (~24 ms) per quiet frame!
                     if (
                         spec_listening_enabled
                         and not keep_speech
                         and silence_frames == 7
                         and not spec_started_for_pause
-                        and spec_thread is None
+                        and not engine.has_active_speculative_draft
                         and speech_frames >= min_speech_frames
                         and silence_end_frames >= 10
                         and not (
@@ -2143,28 +2134,24 @@ def run_live(args: argparse.Namespace) -> None:
                         if pcm_accum:
                             engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
                             pcm_accum.clear()
-                        rem_idle_ms = max(80.0, float(silence_end_frames - silence_frames) * 32.0 - 20.0)
-                        spec_abort_ev.clear()
-                        spec_stop_keep_ev.clear()
                         spec_started_for_pause = True
-
-                        def _run_spec_draft(_budget: float = rem_idle_ms) -> None:
-                            try:
-                                engine.speculative_draft_during_idle(
-                                    max_draft_tokens=min(48, args.max_tokens),
-                                    budget_ms=_budget,
-                                    temperature=decode_temp,
-                                    top_p=decode_top_p,
-                                    repetition_penalty=rep_pen,
-                                    tool_temperature=tool_temp,
-                                    abort_event=spec_abort_ev,
-                                    stop_keep_event=spec_stop_keep_ev,
-                                )
-                            except Exception as exc:
-                                print(f"[SpecListen] Draft worker note: {exc}", flush=True)
-
-                        spec_thread = threading.Thread(target=_run_spec_draft, daemon=True)
-                        spec_thread.start()
+                        engine.begin_speculative_draft(
+                            max_draft_tokens=min(48, args.max_tokens),
+                            temperature=decode_temp,
+                            top_p=decode_top_p,
+                            repetition_penalty=rep_pen,
+                            tool_temperature=tool_temp,
+                        )
+                    elif (
+                        spec_listening_enabled
+                        and not keep_speech
+                        and engine.has_active_speculative_draft
+                        and not engine.speculative_draft_done
+                        and silence_frames < silence_end_frames
+                        and mic_q.empty()
+                        and vad_buf.size < VAD_CHUNK_SAMPLES
+                    ):
+                        engine.step_speculative_draft()
 
                     if silence_frames >= silence_end_frames:
                         in_speech = False

@@ -959,6 +959,7 @@ class StreamingGemma4VoiceEngine:
         self._last_stashed_draft: Optional[SpeculativeDraft] = None
         self._spec_pre_draft_snap: Optional[List[Dict[str, Any]]] = None
         self._spec_audio_snap: Optional[Dict[str, Any]] = None
+        self._spec_draft_state: Optional[Dict[str, Any]] = None
 
         if system_prompt:
             self.set_system_prompt(system_prompt)
@@ -1257,6 +1258,7 @@ class StreamingGemma4VoiceEngine:
         self._last_stashed_draft = None
         self._spec_pre_draft_snap = None
         self._spec_audio_snap = None
+        self._spec_draft_state = None
         self.hypothesis_pool.clear()
         if self._base_cache_snap is not None:
             restore_kv_caches(self.cache, self._base_cache_snap)
@@ -1279,6 +1281,7 @@ class StreamingGemma4VoiceEngine:
         self._last_stashed_draft = None
         self._spec_pre_draft_snap = None
         self._spec_audio_snap = None
+        self._spec_draft_state = None
         self.audio_encoder.reset()
         ids = list(self._user_audio_open_ids)
         if prefix_text:
@@ -1312,6 +1315,7 @@ class StreamingGemma4VoiceEngine:
         self._last_stashed_draft = None
         self._spec_pre_draft_snap = None
         self._spec_audio_snap = None
+        self._spec_draft_state = None
         if self._turn_start_snap is not None:
             self.restore_cache(self._turn_start_snap)
             self._turn_start_snap = None
@@ -1403,6 +1407,14 @@ class StreamingGemma4VoiceEngine:
     def has_active_speculative_draft(self) -> bool:
         return self._active_spec_draft is not None
 
+    @property
+    def speculative_draft_done(self) -> bool:
+        if self._active_spec_draft is None or self._spec_draft_state is None:
+            return True
+        if self._active_spec_draft.finished_eos:
+            return True
+        return len(self._active_spec_draft.draft_ids) >= int(self._spec_draft_state["max_draft_tokens"])
+
     def abort_speculative_draft(self) -> bool:
         """Roll back an active idle-window speculative draft (<0.5 ms) when the user resumes speaking.
 
@@ -1410,14 +1422,17 @@ class StreamingGemma4VoiceEngine:
         subsequent post-audio verification can still verify matching prefixes/tool-calls in 1 pass!
         """
         if self._active_spec_draft is None and self._spec_pre_draft_snap is None:
+            self._spec_draft_state = None
             return False
         if self._active_spec_draft is not None:
             if len(self._active_spec_draft.draft_ids) >= 2:
                 self.hypothesis_pool.add(self._active_spec_draft.draft_ids)
             if len(self._active_spec_draft.runner_up_ids) >= 2:
                 self.hypothesis_pool.add(self._active_spec_draft.runner_up_ids)
-            self._last_stashed_draft = self._active_spec_draft
+            if self._active_spec_draft.draft_ids:
+                self._last_stashed_draft = self._active_spec_draft
             self._active_spec_draft = None
+        self._spec_draft_state = None
         if self._spec_pre_draft_snap is not None:
             restore_kv_caches(self.cache, self._spec_pre_draft_snap)
             self._spec_pre_draft_snap = None
@@ -1426,6 +1441,151 @@ class StreamingGemma4VoiceEngine:
             self._spec_audio_snap = None
         self._audio_turn_open = True
         return True
+
+    def begin_speculative_draft(
+        self,
+        *,
+        max_draft_tokens: int = 48,
+        temperature: float = 0.0,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.0,
+        tool_temperature: Optional[float] = None,
+    ) -> Optional[SpeculativeDraft]:
+        """Start an incremental main-thread speculative draft under the silence hypothesis.
+
+        Runs strictly on the caller's thread (same MLX Metal stream — zero cross-thread stream errors!).
+        Call `step_speculative_draft()` on subsequent idle frames (1 token ~= 24 ms), then either
+        `abort_speculative_draft()` if the user resumes talking or `finalize_speculative_draft()` at endpoint.
+        """
+        if not self._audio_turn_open:
+            return None
+        t0 = time.monotonic()
+        self._spec_pre_draft_snap = self.snapshot_cache()
+        self._spec_audio_snap = self.audio_encoder.save_state()
+        self._active_spec_draft = None
+        self._spec_draft_state = None
+        audio_toks_start = int(self.audio_encoder.emitted_audio_tokens)
+
+        with self._mlx_lock:
+            tail_embeds = self.audio_encoder.flush()
+        if tail_embeds is not None and tail_embeds.shape[1] > 0:
+            self.prefill_audio_embeds_fast(tail_embeds)
+
+        close_ids = list(self._user_audio_close_ids)
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1])
+
+        logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+        )
+
+        runner_up_first_id: Optional[int] = None
+        with self._mlx_lock:
+            first_row = np.asarray(logits[0, -1, :].astype(mx.float32))
+        if first_row.size >= 2:
+            top2 = np.argpartition(first_row, -2)[-2:]
+            top2 = top2[np.argsort(-first_row[top2])]
+            cand_ru = int(top2[1])
+            if cand_ru not in self.eos_ids:
+                runner_up_first_id = cand_ru
+
+        draft = SpeculativeDraft(
+            runner_up_first_id=runner_up_first_id,
+            last_logits=logits,
+            audio_tokens_at_start=audio_toks_start,
+            draft_elapsed_ms=(time.monotonic() - t0) * 1000.0,
+        )
+        self._active_spec_draft = draft
+        self._spec_draft_state = {
+            "max_draft_tokens": int(max_draft_tokens),
+            "temperature": float(temperature),
+            "top_p": float(top_p),
+            "repetition_penalty": float(repetition_penalty),
+            "tool_temperature": tool_temperature,
+            "t0": t0,
+        }
+        return draft
+
+    def step_speculative_draft(self) -> bool:
+        """Advance the active main-thread speculative draft by 1 token (~24 ms).
+
+        Returns True if more tokens can still be drafted, False if EOS or token budget was reached.
+        """
+        draft = self._active_spec_draft
+        st = self._spec_draft_state
+        if draft is None or st is None or draft.finished_eos or draft.last_logits is None:
+            return False
+        if len(draft.draft_ids) >= int(st["max_draft_tokens"]):
+            return False
+
+        eff_temp = float(st["temperature"])
+        eff_rep = float(st["repetition_penalty"])
+        tool_temp = st["tool_temperature"]
+        if tool_temp is not None and draft.decoded_so_far:
+            lo = draft.decoded_so_far.rfind("<")
+            lc = draft.decoded_so_far.rfind(">")
+            if lo > lc:
+                eff_temp = float(tool_temp)
+                eff_rep = 1.0
+
+        with self._mlx_lock:
+            tok_id = self._sample_token(
+                draft.last_logits,
+                eff_temp,
+                float(st["top_p"]),
+                recent_ids=draft.visible_ids,
+                repetition_penalty=eff_rep,
+            )
+            row_f32 = np.asarray(draft.last_logits[0, -1, :].astype(mx.float32), dtype=np.float64)
+        if eff_temp > 1e-5:
+            sc = row_f32 / float(eff_temp)
+            sc -= float(np.max(sc))
+            ex = np.exp(sc)
+            q_prob = float(ex[tok_id] / (np.sum(ex) + 1e-12))
+        else:
+            q_prob = 1.0
+
+        if tok_id in self.eos_ids:
+            draft.finished_eos = True
+            draft.draft_elapsed_ms = (time.monotonic() - float(st["t0"])) * 1000.0
+            if len(draft.draft_ids) >= 2:
+                self.hypothesis_pool.add(draft.draft_ids)
+            return False
+
+        draft.draft_ids.append(tok_id)
+        draft.draft_probs.append(q_prob)
+
+        if tok_id == self.soc_id:
+            draft.in_thought = True
+            piece = ""
+        elif tok_id == self.eoc_id:
+            draft.in_thought = False
+            piece = ""
+        elif draft.in_thought:
+            piece = ""
+        else:
+            draft.visible_ids.append(tok_id)
+            full_str = self.tokenizer.decode(draft.visible_ids, skip_special_tokens=True)
+            piece = full_str[len(draft.decoded_so_far) :]
+            draft.decoded_so_far = full_str
+        draft.draft_pieces.append(piece)
+
+        cur_logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[tok_id]], dtype=mx.int32),
+            logits_to_keep=1,
+        )
+        draft.last_logits = cur_logits
+        draft.draft_elapsed_ms = (time.monotonic() - float(st["t0"])) * 1000.0
+        return len(draft.draft_ids) < int(st["max_draft_tokens"])
+
+    def finalize_speculative_draft(self) -> Optional[SpeculativeDraft]:
+        """Freeze the incremental draft at endpointing so Fast Path A commits it at 0 ms TTFT."""
+        draft = self._active_spec_draft
+        if draft is not None and len(draft.draft_ids) >= 2:
+            self.hypothesis_pool.add(draft.draft_ids)
+        self._spec_draft_state = None
+        return draft
 
     def speculative_draft_during_idle(
         self,
@@ -1662,6 +1822,7 @@ class StreamingGemma4VoiceEngine:
         if self._active_spec_draft is not None and not suffix_text:
             draft = self._active_spec_draft
             self._active_spec_draft = None
+            self._spec_draft_state = None
             self._spec_pre_draft_snap = None
             self._spec_audio_snap = None
             self._audio_turn_open = False
