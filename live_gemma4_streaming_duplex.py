@@ -2129,6 +2129,7 @@ def run_live(args: argparse.Namespace) -> None:
                         and not (
                             overlap_ctrl is not None
                             and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
+                            and speech_frames < 22  # < 0.70s may be short "go ahead" yield; >= 0.70s drafts 0-pass!
                         )
                     ):
                         if pcm_accum:

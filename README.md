@@ -19,9 +19,9 @@ A **local-first, hands-free, full-duplex voice agent** running **Gemma 4 E4B (4-
   1. **Talking Over Each Other (Both Sides Yield):** Fast simultaneous-start pause, remembers unspoken plan, resumes cleanly on `"You go first"` / `"Go ahead"`, and tie-breaks consecutive collisions so neither side deadlocks.
   2. **`"Mm"` (Keeps Talking After Hearing It):** Subtle micro-duck (`0.58x`) + semantic backchannel recognition (`"Mm"`, `"Uh-huh"`, `"Yeah"`, `"Okay"`, `"हाँ"`, `"ஆமா"`) restores `1.0x` smoothly with zero pause or KV disruption.
   3. **`"Wait"` (Pause First, Then Answer):** Non-destructive CoreAudio 16 ms cosine `pause()`/`resume()`, exact `[INTERRUPTED_AT]` + `[UNSPOKEN_REMAINDER]` grounding, and a post-interrupt grace window so `"Wait, what time did you just say?"` is answered crisply (`"Three o'clock."`).
-- **Speculative Listening (`v14` — inspired by [arXiv:2611.06982](https://arxiv.org/abs/2611.06982)):** Zero extra weights or training. During the idle silence window before endpointing fires, Gemma 4 E4B pre-decodes the response under the silence hypothesis:
-  - **Idle-window pre-decoding:** Drops post-endpoint TTFT from **`87.8 ms` → `0.0 ms`** and speeds up post-endpoint decode **`2.2×–6.5×`** with **100% bit-exact identical replies**.
-  - **Mid-sentence pause & resume:** Instant **`0.10–0.31 ms`** KV + Conformer rollback if you keep talking, followed by lossless single-pass multi-token verification with a cross-chunk N-gram & runner-up **Hypothesis Pool** (**`1.57×–1.85×`** faster post-audio decode, `#MAT = 2.33`).
+- **Speculative Listening (`v14` — inspired by [arXiv:2611.06982](https://arxiv.org/abs/2611.06982)):** Zero extra weights or training. During the idle silence window before endpointing fires, Gemma 4 E4B incrementally pre-decodes the response on the main MLX stream under the silence hypothesis:
+  - **Idle-window pre-decoding (normal & `>= 0.7s` barge-in turns):** Drops post-endpoint TTFT from **`87.8 ms` → `0–1 ms`** and speeds up post-endpoint decode **`2.2×–6.5×`** (up to `610 tok/s` effective live throughput) with **100% bit-exact identical replies**.
+  - **Mid-sentence pause & resume:** Instant **`0.10–0.31 ms`** KV + Conformer rollback if you keep talking, followed by lossless single-pass multi-token verification with a cross-chunk N-gram & runner-up **Hypothesis Pool** (**`1.57×–1.85×`** faster pause-resume decode, `#MAT = 2.33×` benchmark and up to **`5.25×`** live on repeated `<TOOL>` calls).
 
 ---
 
