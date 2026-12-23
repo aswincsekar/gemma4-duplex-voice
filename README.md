@@ -1,6 +1,6 @@
-# Gemma 4 E4B Full-Duplex Voice Agent (`v12`)
+# Gemma 4 E4B Full-Duplex Voice Agent (`v13`)
 
-A **local-first, hands-free, full-duplex voice agent** running **Gemma 4 E4B (4-bit MLX)** natively on Apple Silicon Macs (plus a CUDA/Cloud Run server) with **~85–115 ms TTFT**, **instant barge-in** on bare laptop speakers, **12-language Indic + English speech**, **YAML-configured REST tools**, **async cloud escalation**, and a **Continual Symbolic World Model (SWM)**.
+A **local-first, hands-free, full-duplex voice agent** running **Gemma 4 E4B (4-bit MLX)** natively on Apple Silicon Macs (plus a CUDA/Cloud Run server) with **~85–115 ms TTFT**, **semantic full-duplex overlap & floor control** (simultaneous-start collision/yield, `"Mm"` backchannel continuation, and `"Wait"` non-destructive pause/resume) on bare laptop speakers, **12-language Indic + English speech**, **YAML-configured REST tools**, **async cloud escalation**, and a **Continual Symbolic World Model (SWM)**.
 
 [![Hugging Face LoRA](https://img.shields.io/badge/🤗%20Hugging%20Face-v10%20Spoken%20LoRA-yellow)](https://huggingface.co/aswincsekar/gemma4-e4b-voice-lora)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -15,6 +15,10 @@ A **local-first, hands-free, full-duplex voice agent** running **Gemma 4 E4B (4-
 - **Declarative YAML Tooling:** Swap entire agent personas & REST APIs with one YAML file (`assistant`, `logistics`, `retail`, or your own 20-line config) — zero Python edits needed.
 - **Hybrid Async Escalation (`v11`):** Local 4B answers in ~90 ms; complex, historical, or uncertain questions escalate asynchronously to `gemini-3.5-flash-lite` (or a human webhook) without blocking the voice loop.
 - **Continual Symbolic World Model (`v12`):** Compiles escalations and human resolutions into compact, deterministic `<1 ms` pre-tool rules (`tool_redirect`, `param_transform`, `precondition`, `policy`) stored per profile in `artifacts/world_models/<profile>.json`.
+- **Semantic Full-Duplex Overlap & Floor Control (`v13`):** Zero-weight frozen-KV audio probe on Gemma 4 E4B (~100 ms, ~14 MB KV, 16/16 benchmark separation) handles all three natural call overlaps in the same call:
+  1. **Talking Over Each Other (Both Sides Yield):** Fast simultaneous-start pause, remembers unspoken plan, resumes cleanly on `"You go first"` / `"Go ahead"`, and tie-breaks consecutive collisions so neither side deadlocks.
+  2. **`"Mm"` (Keeps Talking After Hearing It):** Subtle micro-duck (`0.58x`) + semantic backchannel recognition (`"Mm"`, `"Uh-huh"`, `"Yeah"`, `"Okay"`, `"हाँ"`, `"ஆமா"`) restores `1.0x` smoothly with zero pause or KV disruption.
+  3. **`"Wait"` (Pause First, Then Answer):** Non-destructive CoreAudio 16 ms cosine `pause()`/`resume()`, exact `[INTERRUPTED_AT]` + `[UNSPOKEN_REMAINDER]` grounding, and a post-interrupt grace window so `"Wait, what time did you just say?"` is answered crisply (`"Three o'clock."`).
 
 ---
 

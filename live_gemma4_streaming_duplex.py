@@ -65,6 +65,10 @@ from agents.tool_config import (
     load_tool_config,
     render_fast_path_prompt_section,
 )
+from agents.duplex_overlap import (
+    FullDuplexOverlapController,
+    build_overlap_context_prefix,
+)
 from agents.real_tools import prewarm_web_search_connections
 from agents.multiturn_state import (
     UserMemoryStore,
@@ -124,6 +128,7 @@ def build_streaming_system_prompt(
             persona_hint=persona_hint,
             enable_escalation=spec.async_escalation,
             world_model_section=world_model_section,
+            enable_overlap_control=spec.semantic_overlap_control,
         )
     if spec.human_voice_call_persona:
         return build_v9_voice_call_prompt(lang=lang, memory_block=memory_block, spec=spec)
@@ -1414,6 +1419,19 @@ def run_live(args: argparse.Namespace) -> None:
         f"chunk={args.chunk_ms}ms | audio_q{args.audio_quant_bits} | mmap_ple={engine.mmap_ple_enabled}"
     )
 
+    # v13 Semantic Full-Duplex Overlap & Floor Control (zero extra weights; ~14 MB frozen probe KV)
+    overlap_ctrl: Optional[FullDuplexOverlapController] = None
+    if spec.semantic_overlap_control and not getattr(args, "no_overlap_control", False):
+        probe_init_ms = engine.init_overlap_probe()
+        _wt = np.arange(4800, dtype=np.float32) / float(MIC_SR)
+        _ = engine.classify_overlap_audio((0.05 * np.sin(2.0 * np.pi * 220.0 * _wt)).astype(np.float32))
+        overlap_ctrl = FullDuplexOverlapController(classify_fn=engine.classify_overlap_audio)
+        print(
+            f"[OverlapControl] Ready in {probe_init_ms:.0f}ms | v13 semantic probe (~100ms, 0 extra weights) | "
+            "collision+backchannel('Mm')+pause('Wait')",
+            flush=True,
+        )
+
     delivery_q = ProactiveDeliveryQueue(
         normal_idle_s=0.65 if spec.proactive_delivery_queue else 0.0,
         urgent_idle_s=0.15 if spec.proactive_delivery_queue else 0.0,
@@ -1676,6 +1694,7 @@ def run_live(args: argparse.Namespace) -> None:
     in_turn_pauses = 0
     barge_in_frames = 0
     pcm_accum: List[np.ndarray] = []
+    turn_raw_pcm: List[np.ndarray] = []
     turn_raw_dbs: List[float] = []
     min_tok = max(1, args.chunk_ms // 40)
     vad_buf = np.zeros(0, dtype=np.float32)
@@ -1824,6 +1843,107 @@ def run_live(args: argparse.Namespace) -> None:
                     last_user_voice_t = now
 
                 if not in_speech:
+                    # v13 Semantic Full-Duplex Overlap & Floor Control during assistant playback!
+                    if overlap_ctrl is not None and is_playing:
+                        ov_act = overlap_ctrl.on_playback_frame(
+                            frame,
+                            is_voice=is_voice,
+                            frame_db=frame_db,
+                            bargein_wake_db=bargein_wake_db,
+                            speech_elapsed_sec=float(getattr(player, "speech_elapsed_sec", 9.9)),
+                            llm_busy=llm_busy_ev.is_set(),
+                            now=now,
+                        )
+                        if ov_act.kind == "DUCK":
+                            if hasattr(player, "set_gain"):
+                                player.set_gain(ov_act.gain)
+                            is_ducked = True
+                            continue
+                        if ov_act.kind == "KEEP_TALKING":
+                            if hasattr(player, "set_gain"):
+                                player.set_gain(1.0)
+                            is_ducked = False
+                            if ov_act.log_msg:
+                                print(f"\n{ov_act.log_msg}", flush=True)
+                            continue
+                        if ov_act.kind == "PAUSE_AND_LISTEN":
+                            if is_ducked and hasattr(player, "set_gain"):
+                                player.set_gain(1.0)
+                                is_ducked = False
+                            if llm_busy_ev.is_set():
+                                gen_counter[0] += 1
+                                cancel_ev.set()
+                            heard_prefix, unspoken_rem = "", ""
+                            if hasattr(player, "pause"):
+                                heard_prefix, unspoken_rem = player.pause()
+                                paused_ok = bool(getattr(player, "is_paused", False))
+                            elif hasattr(player, "interrupt"):
+                                heard_prefix = str(player.interrupt() or "").strip()
+                                paused_ok = False
+                            else:
+                                if hasattr(player, "clear"):
+                                    player.clear()
+                                paused_ok = False
+                            overlap_ctrl.record_pause_snapshot(
+                                heard_prefix,
+                                unspoken_rem,
+                                is_collision=ov_act.is_collision,
+                                paused_audio=paused_ok,
+                                now=now,
+                            )
+                            if ov_act.log_msg:
+                                print(f"\n{ov_act.log_msg}", flush=True)
+
+                            in_speech = True
+                            ov_pcm = (
+                                ov_act.overlap_pcm
+                                if ov_act.overlap_pcm is not None and ov_act.overlap_pcm.size > 0
+                                else frame
+                            )
+                            speech_frames = max(1, int(ov_pcm.size // VAD_CHUNK_SAMPLES))
+                            silence_frames = 0
+                            in_turn_pauses = 0
+                            barge_in_frames = 0
+                            turn_raw_dbs = [frame_db]
+                            turn_raw_pcm = [ov_pcm.copy()]
+                            agc.reset()
+
+                            prefix_parts: List[str] = []
+                            ov_ctx = build_overlap_context_prefix(
+                                heard_prefix,
+                                unspoken_rem,
+                                is_collision=ov_act.is_collision,
+                            )
+                            if ov_ctx:
+                                prefix_parts.append(ov_ctx)
+                            active_strs: List[str] = []
+                            has_bg = getattr(task_mgr, "has_active_tasks", False)
+                            if bool(has_bg() if callable(has_bg) else has_bg):
+                                active_strs.append(task_mgr.active_tasks_summary())
+                            if orchestrator is not None and orchestrator.has_running():
+                                active_strs.append(orchestrator.active_summary())
+                            if active_strs:
+                                prefix_parts.append(f"[ACTIVE_TASKS: {'; '.join(active_strs)}]")
+                            if session_state is not None:
+                                wm_state_tag = session_state.render_compact()
+                                if wm_state_tag:
+                                    prefix_parts.append(wm_state_tag)
+                            turn_prefix = " ".join(prefix_parts)
+
+                            engine.begin_user_audio_turn(prefix_text=turn_prefix)
+                            pre_roll.clear()
+                            pcm_accum = [agc.process(ov_pcm)]
+                            continue
+                        continue
+                    elif overlap_ctrl is not None and (is_ducked or overlap_ctrl.is_probing):
+                        if is_ducked and hasattr(player, "set_gain"):
+                            player.set_gain(1.0)
+                            is_ducked = False
+                        carry = overlap_ctrl._collect_overlap_pcm()
+                        overlap_ctrl.reset_probe()
+                        if carry.size > 0 and is_voice:
+                            pre_roll.append(carry)
+
                     pre_roll.append(frame)
                     if is_voice:
                         interrupted_heard = ""
@@ -1859,6 +1979,7 @@ def run_live(args: argparse.Namespace) -> None:
                         in_turn_pauses = 0
                         barge_in_frames = 0
                         turn_raw_dbs = [frame_db]
+                        turn_raw_pcm = []
                         agc.reset()
 
                         # Build compact turn-context prefix (barge-in cut point + active tasks + background agents)
@@ -1906,6 +2027,12 @@ def run_live(args: argparse.Namespace) -> None:
                         speech_frames += 1
                         silence_frames = 0
                         turn_raw_dbs.append(frame_db)
+                        if (
+                            overlap_ctrl is not None
+                            and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
+                            and sum(x.size for x in turn_raw_pcm) < int(2.0 * MIC_SR)
+                        ):
+                            turn_raw_pcm.append(frame)
                         agc_frame = agc.process(frame)
                         pcm_accum.append(agc_frame)
                     else:
@@ -1922,7 +2049,7 @@ def run_live(args: argparse.Namespace) -> None:
                         pcm_accum.clear()
                         engine.stream_user_audio_chunk(chunk, min_tokens=min_tok)
 
-                    # Dynamic endpoint threshold: snappy ~300ms on short queries, expands smoothly up to ~1.35s
+                    # Dynamic endpoint threshold: snappy ~576ms floor, expands smoothly up to ~1.55s
                     # as you keep talking or resume after thinking pauses!
                     silence_end_frames = compute_adaptive_endpoint_frames(
                         speech_frames,
@@ -1931,6 +2058,12 @@ def run_live(args: argparse.Namespace) -> None:
                         in_turn_pauses=in_turn_pauses,
                         recent_speech_dbs=turn_raw_dbs,
                     )
+                    if overlap_ctrl is not None and not args.endpoint_ms:
+                        cur_sp_sec = (speech_frames * VAD_CHUNK_SAMPLES) / float(MIC_SR)
+                        eff_ep_ms = overlap_ctrl.compute_endpoint_override_ms(
+                            cur_sp_sec, int(silence_end_frames * 32)
+                        )
+                        silence_end_frames = max(silence_end_frames, int(round(eff_ep_ms / 32.0)))
                     if silence_frames >= silence_end_frames:
                         in_speech = False
                         peak_raw_db = max(turn_raw_dbs) if turn_raw_dbs else -100.0
@@ -1939,14 +2072,94 @@ def run_live(args: argparse.Namespace) -> None:
                             speech_frames < 12 and peak_raw_db < (speech_gate_db + 3.0)
                         ):
                             pcm_accum.clear()
+                            turn_raw_pcm.clear()
                             engine.abort_user_audio_turn()
+                            if overlap_ctrl is not None and overlap_ctrl.floor.paused_audio and hasattr(player, "resume"):
+                                player.resume()
+                                overlap_ctrl.floor.paused_audio = False
                             continue
+
+                        speech_sec = (speech_frames * VAD_CHUNK_SAMPLES) / float(MIC_SR)
+
+                        if overlap_ctrl is not None and (
+                            overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision
+                        ):
+                            raw_clip = (
+                                np.concatenate(turn_raw_pcm).astype(np.float32, copy=False)
+                                if turn_raw_pcm
+                                else np.zeros(0, dtype=np.float32)
+                            )
+                            post_act = overlap_ctrl.resolve_post_pause_user_turn(raw_clip, speech_sec, now=now)
+                            turn_raw_pcm.clear()
+                            if post_act.kind == "RESUME_PAUSED_AUDIO":
+                                if post_act.log_msg:
+                                    print(f"\n{post_act.log_msg}", flush=True)
+                                pcm_accum.clear()
+                                engine.abort_user_audio_turn()
+                                resumed = bool(player.resume()) if hasattr(player, "resume") else False
+                                overlap_ctrl.floor.paused_audio = False
+                                overlap_ctrl.floor.turn_started_via_interrupt = False
+                                overlap_ctrl.floor.turn_started_via_collision = False
+                                if resumed:
+                                    continue
+                                if post_act.context_prefix:
+                                    gen_counter[0] += 1
+                                    cur_gen = gen_counter[0]
+                                    cancel_ev.clear()
+                                    parser = ToolAwareClauseParser()
+                                    llm_busy_ev.set()
+                                    try:
+                                        gen_r = engine.stream_reply_from_text_turn(
+                                            post_act.context_prefix,
+                                            max_tokens=args.max_tokens,
+                                            temperature=decode_temp,
+                                            top_p=decode_top_p,
+                                            repetition_penalty=rep_pen,
+                                            forbid_tool_tags=spec.hard_briefing_logit_guard,
+                                            cancel_event=cancel_ev,
+                                        )
+                                        try:
+                                            while True:
+                                                step = next(gen_r)
+                                                for c in parser.feed(step.piece):
+                                                    clause_q.put((cur_gen, c, "assistant"))
+                                        except StopIteration as stop:
+                                            sr = stop.value
+                                        clauses, _ = parser.flush()
+                                        for c in clauses:
+                                            clause_q.put((cur_gen, c, "assistant"))
+                                    finally:
+                                        llm_busy_ev.clear()
+                                    print(f"[Assistant v{spec.semver} resumed]: {sr.get('text', '')}", flush=True)
+                                    continue
+                            elif post_act.kind == "YIELD_PROMPT":
+                                if post_act.log_msg:
+                                    print(f"\n{post_act.log_msg}", flush=True)
+                                pcm_accum.clear()
+                                engine.abort_user_audio_turn()
+                                if hasattr(player, "discard_paused"):
+                                    player.discard_paused()
+                                overlap_ctrl.floor.paused_audio = False
+                                overlap_ctrl.floor.turn_started_via_interrupt = False
+                                overlap_ctrl.floor.turn_started_via_collision = False
+                                gen_counter[0] += 1
+                                clause_q.put((gen_counter[0], post_act.prompt_text or "Oh, go ahead.", "assistant"))
+                                continue
+                            else:
+                                if hasattr(player, "discard_paused"):
+                                    player.discard_paused()
+                                elif hasattr(player, "interrupt"):
+                                    player.interrupt()
+                                if hasattr(tts, "reset_utterance_phase"):
+                                    tts.reset_utterance_phase()
+                                overlap_ctrl.floor.paused_audio = False
+                                overlap_ctrl.floor.turn_started_via_interrupt = False
+                                overlap_ctrl.floor.turn_started_via_collision = False
 
                         if pcm_accum:
                             engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
                             pcm_accum.clear()
-
-                        speech_sec = (speech_frames * VAD_CHUNK_SAMPLES) / float(MIC_SR)
+                        turn_raw_pcm.clear()
                         # v5.0 Adaptive User Pace Mirroring: gently bias assistant speed toward crisp vs relaxed turns
                         if spec.adaptive_pace_mirroring and speech_sec > 0.3:
                             target_bias = 0.03 if speech_sec < 1.1 else (-0.03 if speech_sec > 3.0 else 0.0)
@@ -1996,6 +2209,8 @@ def run_live(args: argparse.Namespace) -> None:
                             continue
 
                         clean_txt, _ = strip_role_leak(stats.get("text", ""))
+                        if overlap_ctrl is not None and stats.get("spoken"):
+                            overlap_ctrl.note_assistant_plan(stats["spoken"])
                         if stats.get("spoken") and not stats.get("cmds") and args.lang == "auto":
                             last_spoken_lang = detect_tts_language(stats["spoken"])
                         if variety_tracker is not None and stats.get("spoken") and not stats.get("cmds"):
@@ -2096,9 +2311,9 @@ def run_live(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="True-Streaming Full-Duplex MLX Gemma 4 E4B Voice Agent (v1.0 - v12.0)")
-    p.add_argument("--version", type=str, default="v12", help="Major version to run: v1..v12 (default: v12)")
-    p.add_argument("--list_versions", action="store_true", help="Print all major versions (v1.0 - v12.0) and exit")
+    p = argparse.ArgumentParser(description="True-Streaming Full-Duplex MLX Gemma 4 E4B Voice Agent (v1.0 - v13.0)")
+    p.add_argument("--version", type=str, default="v13", help="Major version to run: v1..v13 (default: v13)")
+    p.add_argument("--list_versions", action="store_true", help="Print all major versions (v1.0 - v13.0) and exit")
     p.add_argument("--model", type=str, default=DEFAULT_GEMMA4_E4B_MODEL, help="HF model ID or local lean checkpoint dir")
     p.add_argument("--adapter", type=str, default=None, help="Optional LoRA adapter path, HF repo ID, or 'none' for base Gemma 4 E4B")
     p.add_argument("-p", "--profile", "--config", dest="profile", type=str, default=None, help="Short profile name (assistant, logistics, retail) or YAML config path")
@@ -2107,6 +2322,7 @@ def main() -> None:
     p.add_argument("--escalation_webhook", type=str, default=None, help="v11+: Optional human/ops escalation webhook URL (Slack/PagerDuty/Dispatch)")
     p.add_argument("--no_escalation", action="store_true", help="v11+: Disable async escalation layer")
     p.add_argument("--no_world_model", action="store_true", help="v12: Disable Continual Symbolic World Model")
+    p.add_argument("--no_overlap_control", action="store_true", help="v13: Disable Semantic Full-Duplex Overlap & Floor Control")
     p.add_argument("--world_model_path", type=str, default=None, help="v12: Custom JSON store path for Symbolic World Model rules")
     p.add_argument("--auto_promote_rules", action="store_true", help="v12: Immediately promote single-episode LLM-compiled rules to active")
     p.add_argument("--voice", type=str, default="af_heart", help="Kokoro-82M English voice ID (e.g. af_heart, am_echo, am_michael, am_fenrir)")
@@ -2148,7 +2364,7 @@ def main() -> None:
 
     if args.list_versions:
         print("Available Gemma 4 E4B Streaming Voice Agent Major Versions:\n")
-        for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12"):
+        for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"):
             sp = VERSION_SPECS[tag]
             print(f"  --version {tag}  (v{sp.semver} — {sp.codename})")
             print(f"      {sp.summary}\n")

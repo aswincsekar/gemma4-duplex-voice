@@ -282,6 +282,7 @@ def build_v10_compact_prompt(
     persona_hint: str = "",
     enable_escalation: bool = False,
     world_model_section: str = "",
+    enable_overlap_control: bool = False,
 ) -> str:
     """Ultra-lean (~420-580 token) v10/v11/v12 prompt matched to the v10 LoRA + optional tool catalog & SWM rules."""
     base = V10_COMPACT_SYSTEM_PROMPT
@@ -312,6 +313,12 @@ def build_v10_compact_prompt(
         extra.append(persona_hint.strip())
     if world_model_section.strip():
         extra.append(world_model_section.strip())
+    if enable_overlap_control:
+        extra.append(
+            "Overlap & Interruptions: If `[INTERRUPTED_AT]` and `[UNSPOKEN_REMAINDER]` appear, answer the user's "
+            "clarification directly and concisely (e.g. 'Three o'clock.') without repeating everything; if "
+            "`[SIMULTANEOUS_START]` or `[FLOOR_HANDOFF]` appears and the user yielded ('you go first'), smoothly finish your point."
+        )
     if lang == "ta":
         extra.append("STRICT LANGUAGE LOCK: Reply ONLY in natural spoken Tamil script (தமிழ்).")
     elif lang == "hi":

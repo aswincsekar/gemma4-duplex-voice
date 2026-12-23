@@ -75,6 +75,8 @@ class VoiceAgentVersionSpec:
     default_escalation_model: str = "gemini-3.5-flash-lite"
     # v12 features (Continual Symbolic World Model & Async Experience Compiler)
     symbolic_world_model: bool = False
+    # v13 features (Semantic Full-Duplex Overlap & Floor Control: Collision/Yield + "Mm" Backchannel + "Wait" Pause)
+    semantic_overlap_control: bool = False
     # Default latency tuning
     default_endpoint_ms: int = 520
     min_endpoint_ms: int = 520
@@ -513,11 +515,66 @@ VERSION_SPECS: Dict[str, VoiceAgentVersionSpec] = {
         min_endpoint_ms=300,
         max_endpoint_ms=640,
     ),
+    "v13": VoiceAgentVersionSpec(
+        tag="v13",
+        semver="13.0.0",
+        codename="Semantic Full-Duplex Overlap & Floor Control",
+        summary=(
+            "v12.0 + Semantic Full-Duplex Overlap & Floor Control: zero-weight Gemma 4 E4B frozen-KV audio probe "
+            "(~100 ms, ~14 MB KV) distinguishing all three natural call overlaps in real time — "
+            "(1) simultaneous-start collision & mutual-yield tie-breaking ('I...' / 'You go first'), "
+            "(2) seamless continuer backchannels ('Mm' / 'Uh-huh' / 'Yeah' -> keeps talking with zero pause), and "
+            "(3) instant non-destructive pause on interrupt cues ('Wait' / 'Hold on' -> 16 ms cosine pause, "
+            "exact heard-prefix + unspoken-remainder grounding, post-interrupt grace window, and instant resume on 'go ahead')."
+        ),
+        adaptive_endpointing=True,
+        backchannel_ducking=True,
+        spoken_normalizer=True,
+        natural_dialogue_prompt=True,
+        auto_user_memory=True,
+        kv_compaction_budget=10000,
+        studio_voice_dsp=True,
+        sinegen_phase_continuity=True,
+        phase_stitch_clauses=True,
+        neural_pitch_control=True,
+        broadcast_mastering=True,
+        live_voice_adjust_tool=True,
+        multi_agent_orchestrator=True,
+        proactive_delivery_queue=True,
+        adaptive_prosody_emotion=True,
+        subclause_streaming_tts=True,
+        instant_tool_fastpath=True,
+        multi_step_agent_pipeline=True,
+        adaptive_pace_mirroring=True,
+        svara_neural_indic_tts=False,
+        maya2_neural_indic_tts=True,
+        human_dialogue_overhaul=True,
+        smart_followup_dialogue=True,
+        empty_promise_rescue=True,
+        human_voice_call_persona=True,
+        dual_temp_sampling=True,
+        anti_repetition_dialogue=True,
+        structured_spoken_tool_results=True,
+        compact_v10_lora_prompt=True,
+        hard_briefing_logit_guard=True,
+        default_adapter_path="artifacts/gemma4_v10_dialogue_lora",
+        async_escalation=True,
+        default_escalation_model="gemini-3.5-flash-lite",
+        symbolic_world_model=True,
+        semantic_overlap_control=True,
+        decode_repetition_penalty=1.06,
+        default_temperature=0.50,
+        default_top_p=0.90,
+        tool_temperature=0.15,
+        default_endpoint_ms=360,
+        min_endpoint_ms=300,
+        max_endpoint_ms=640,
+    ),
 }
 
 
 def resolve_version(version_str: str) -> VoiceAgentVersionSpec:
-    v = str(version_str or "v12").strip().lower()
+    v = str(version_str or "v13").strip().lower()
     if v.startswith("v") and "." in v:
         v = v.split(".", 1)[0]
     if v in ("1", "1.0", "1.0.0"):
@@ -542,10 +599,12 @@ def resolve_version(version_str: str) -> VoiceAgentVersionSpec:
         v = "v10"
     elif v in ("11", "11.0", "11.0.0"):
         v = "v11"
-    elif v in ("12", "12.0", "12.0.0", "latest"):
+    elif v in ("12", "12.0", "12.0.0"):
         v = "v12"
+    elif v in ("13", "13.0", "13.0.0", "latest"):
+        v = "v13"
     if v not in VERSION_SPECS:
-        raise ValueError(f"Unknown version {version_str!r}; choose from v1..v12.")
+        raise ValueError(f"Unknown version {version_str!r}; choose from v1..v13.")
     return VERSION_SPECS[v]
 
 
@@ -553,7 +612,9 @@ def format_version_banner(spec: VoiceAgentVersionSpec) -> str:
     flags = []
     if spec.adaptive_endpointing:
         flags.append(f"adaptive_vad({spec.min_endpoint_ms}-{spec.max_endpoint_ms}ms)")
-    if spec.backchannel_ducking:
+    if spec.semantic_overlap_control:
+        flags.append("v13_semantic_overlap(collision+backchannel+pause)")
+    elif spec.backchannel_ducking:
         flags.append("backchannel_duck")
     if spec.studio_voice_dsp:
         flags.append("neural_phase+pitch_dsp")

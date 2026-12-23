@@ -6,10 +6,12 @@ import Foundation
 //
 // Wire Protocol:
 //   stdin  -> [uint8 cmd][uint32_le len][payload]
-//              cmd=1 (PLAY): 24 kHz float32 mono PCM payload to enqueue on AVAudioPlayerNode
-//              cmd=2 (STOP): smooth ~24 ms cosine fade-out + playback interrupt (barge-in cutoff)
-//              cmd=3 (QUIT): clean exit
-//              cmd=4 (GAIN): 4-byte float32 target volume in [0.0, 1.0] (smooth ducking / restore)
+//              cmd=1 (PLAY):   24 kHz float32 mono PCM payload to enqueue on AVAudioPlayerNode
+//              cmd=2 (STOP):   smooth ~24 ms cosine fade-out + playback interrupt (flush queue)
+//              cmd=3 (QUIT):   clean exit
+//              cmd=4 (GAIN):   4-byte float32 target volume in [0.0, 1.0] (smooth ducking / restore)
+//              cmd=5 (PAUSE):  smooth ~16 ms cosine fade-out + non-destructive pause (keeps queued buffers)
+//              cmd=6 (RESUME): resume paused buffers + smooth ~16 ms cosine fade-in to 1.0
 //   stdout -> [uint8 0x01][uint8 is_playing][uint32_le n_bytes][16 kHz float32 mono hardware-AEC PCM]
 
 final class VPIODuplexBridge {
@@ -20,6 +22,7 @@ final class VPIODuplexBridge {
 
     private let stateLock = NSLock()
     private var scheduledCount: Int = 0
+    private var isPaused: Bool = false
     private var playGeneration: UInt64 = 0
     private var outAccum: [Float] = []
     private let chunkSamples = 640 // 40 ms @ 16 kHz
@@ -107,7 +110,7 @@ final class VPIODuplexBridge {
             }
 
             self.stateLock.lock()
-            let playingFlag: UInt8 = self.scheduledCount > 0 ? 1 : 0
+            let playingFlag: UInt8 = (self.scheduledCount > 0 && !self.isPaused) ? 1 : 0
             self.outAccum.append(contentsOf: downsampled)
             var toEmit: [[Float]] = []
             while self.outAccum.count >= self.chunkSamples {
@@ -142,9 +145,10 @@ final class VPIODuplexBridge {
         stateLock.lock()
         scheduledCount += 1
         let gen = playGeneration
+        let pausedNow = isPaused
         stateLock.unlock()
 
-        if !player.isPlaying {
+        if !pausedNow && !player.isPlaying {
             player.play()
         }
         player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -168,9 +172,54 @@ final class VPIODuplexBridge {
         }
     }
 
+    func pausePlayback() {
+        stateLock.lock()
+        let active = scheduledCount > 0 && !isPaused
+        stateLock.unlock()
+        if !active { return }
+        let startVol = player.volume
+        if startVol > 0.01 {
+            let steps = 4
+            for i in 1...steps {
+                let frac = Float(i) / Float(steps)
+                let curve = 0.5 * (1.0 + cos(Float.pi * frac))
+                player.volume = startVol * curve
+                usleep(4000) // ~16 ms cosine fade-out
+            }
+        }
+        stateLock.lock()
+        isPaused = true
+        stateLock.unlock()
+        player.pause()
+    }
+
+    func resumePlayback() {
+        stateLock.lock()
+        let wasPaused = isPaused
+        let hasAudio = scheduledCount > 0
+        isPaused = false
+        stateLock.unlock()
+        if !wasPaused { return }
+        if !hasAudio {
+            player.volume = 1.0
+            player.play()
+            return
+        }
+        player.volume = 0.0
+        player.play()
+        let steps = 4
+        for i in 1...steps {
+            let frac = Float(i) / Float(steps)
+            let curve = 0.5 * (1.0 - cos(Float.pi * frac))
+            player.volume = curve
+            usleep(4000) // ~16 ms cosine fade-in
+        }
+        player.volume = 1.0
+    }
+
     func stopPlayback() {
         let startVol = player.volume
-        if startVol > 0.01 && scheduledCount > 0 {
+        if startVol > 0.01 && scheduledCount > 0 && !isPaused {
             let steps = 6
             for i in 1...steps {
                 let frac = Float(i) / Float(steps)
@@ -182,6 +231,7 @@ final class VPIODuplexBridge {
         stateLock.lock()
         playGeneration &+= 1
         scheduledCount = 0
+        isPaused = false
         stateLock.unlock()
         player.stop()
         player.volume = 1.0
@@ -233,6 +283,10 @@ while let hdr = readExact(fd: stdinFD, count: 5) {
     } else if cmd == 4 && payload.count >= 4 {
         let gain = payload.withUnsafeBytes { $0.load(as: Float.self) }
         bridge.setGain(gain)
+    } else if cmd == 5 {
+        bridge.pausePlayback()
+    } else if cmd == 6 {
+        bridge.resumePlayback()
     }
 }
 

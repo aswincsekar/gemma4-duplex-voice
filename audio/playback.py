@@ -61,7 +61,11 @@ class StreamingAudioPlayer:
         self._spoken_texts: List[str] = []
         self._segments: List[Dict[str, Any]] = []
         self.last_interrupted_transcript: str = ""
+        self.last_unspoken_remainder: str = ""
         self._fading_tail: Optional[np.ndarray] = None
+        self._paused: bool = False
+        self._paused_at: float = 0.0
+        self._utterance_start_t: float = 0.0
         self._cur_gain: float = 1.0
         self._target_gain: float = 1.0
         self._record_output = record_output
@@ -77,23 +81,45 @@ class StreamingAudioPlayer:
     @property
     def is_speaking(self) -> bool:
         with self._lock:
+            if self._paused:
+                return False
             return (
                 self._cur_audio is not None
                 or len(self._chunks) > 0
                 or self._fading_tail is not None
             )
 
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    @property
+    def speech_elapsed_sec(self) -> float:
+        with self._lock:
+            if self._utterance_start_t <= 0.0:
+                return 0.0
+            ref_t = self._paused_at if self._paused else time.monotonic()
+            return max(0.0, ref_t - self._utterance_start_t)
+
     def reset_turn_transcript(self) -> None:
         with self._lock:
             self._spoken_texts.clear()
             self._segments.clear()
+            self._utterance_start_t = 0.0
+            self._paused = False
+            self._paused_at = 0.0
             self.last_interrupted_transcript = ""
+            self.last_unspoken_remainder = ""
 
     def enqueue(self, wav_24k: np.ndarray, text_label: str) -> None:
         wav = np.asarray(wav_24k, dtype=np.float32).reshape(-1)
         if len(wav) == 0:
             return
+        now = time.monotonic()
         with self._lock:
+            if not self._segments and self._cur_audio is None:
+                self._utterance_start_t = now
             if text_label:
                 seg_idx = len(self._segments)
                 self._segments.append({"text": text_label, "total_samples": len(wav), "played_samples": 0})
@@ -104,42 +130,87 @@ class StreamingAudioPlayer:
                 seg_idx = -1
             self._chunks.append((wav, text_label, seg_idx))
 
+    def _segment_progress_locked(self) -> List[Tuple[str, float, float]]:
+        return [
+            (
+                str(seg["text"]),
+                float(seg["played_samples"]) / float(PLAY_SR),
+                float(seg["total_samples"]) / float(PLAY_SR),
+            )
+            for seg in self._segments
+        ]
+
     def get_played_transcript(self, mark_interrupted: bool = False) -> str:
         """Return exact heard word prefix based on audio samples actually played through output callback."""
         from agents.multiturn_state import truncate_spoken_segments
 
         with self._lock:
-            seg_progress = [
-                (
-                    str(seg["text"]),
-                    float(seg["played_samples"]) / float(PLAY_SR),
-                    float(seg["total_samples"]) / float(PLAY_SR),
-                )
-                for seg in self._segments
-            ]
+            seg_progress = self._segment_progress_locked()
         return truncate_spoken_segments(seg_progress, mark_interrupted=mark_interrupted)
+
+    def get_played_and_remaining(self) -> Tuple[str, str]:
+        """Return `(heard_prefix, unspoken_remainder)` at the current sample cursor."""
+        from agents.multiturn_state import split_spoken_segments
+
+        with self._lock:
+            seg_progress = self._segment_progress_locked()
+        return split_spoken_segments(seg_progress)
 
     def set_gain(self, gain: float) -> None:
         """Set smooth target playback gain in [0.0, 1.0] for semantic barge-in ducking/restore."""
         with self._lock:
             self._target_gain = float(max(0.0, min(1.0, gain)))
 
+    def pause(self) -> Tuple[str, str]:
+        """Non-destructively pause playback with a 20 ms cosine fade-out, keeping queued audio."""
+        from agents.multiturn_state import split_spoken_segments
+
+        now = time.monotonic()
+        with self._lock:
+            if not self._paused:
+                self._paused = True
+                self._paused_at = now
+                if self._cur_audio is not None:
+                    remaining = self._cur_audio[self._cur_pos :]
+                    fade_n = min(FADE_OUT_SAMPLES, len(remaining))
+                    if fade_n > 0:
+                        curve = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n, dtype=np.float32)))
+                        self._fading_tail = (remaining[:fade_n] * curve * self._cur_gain).astype(np.float32)
+            seg_progress = self._segment_progress_locked()
+            heard, remaining_txt = split_spoken_segments(seg_progress)
+            self.last_interrupted_transcript = heard
+            self.last_unspoken_remainder = remaining_txt
+        return heard, remaining_txt
+
+    def resume(self) -> bool:
+        """Resume paused audio playback smoothly from the exact paused sample."""
+        now = time.monotonic()
+        with self._lock:
+            if not self._paused:
+                return False
+            pause_dur = max(0.0, now - self._paused_at)
+            self._paused = False
+            self._paused_at = 0.0
+            if self._utterance_start_t > 0.0:
+                self._utterance_start_t += pause_dur
+            self._cur_gain = 0.0
+            self._target_gain = 1.0
+            return self._cur_audio is not None or len(self._chunks) > 0
+
+    def discard_paused(self) -> str:
+        return self.interrupt()
+
     def interrupt(self) -> str:
-        from agents.multiturn_state import truncate_spoken_segments
+        from agents.multiturn_state import split_spoken_segments, truncate_spoken_segments
 
         with self._lock:
-            seg_progress = [
-                (
-                    str(seg["text"]),
-                    float(seg["played_samples"]) / float(PLAY_SR),
-                    float(seg["total_samples"]) / float(PLAY_SR),
-                )
-                for seg in self._segments
-            ]
+            seg_progress = self._segment_progress_locked()
             heard = truncate_spoken_segments(seg_progress, mark_interrupted=True)
+            _, remaining_txt = split_spoken_segments(seg_progress)
             self.last_interrupted_transcript = heard
+            self.last_unspoken_remainder = remaining_txt
 
-            if self._cur_audio is not None:
+            if self._cur_audio is not None and not self._paused:
                 remaining = self._cur_audio[self._cur_pos :]
                 fade_n = min(FADE_OUT_SAMPLES, len(remaining))
                 if fade_n > 0:
@@ -150,6 +221,9 @@ class StreamingAudioPlayer:
             self._cur_text = ""
             self._cur_seg_idx = -1
             self._cur_pos = 0
+            self._utterance_start_t = 0.0
+            self._paused = False
+            self._paused_at = 0.0
             self._cur_gain = 1.0
             self._target_gain = 1.0
             self._chunks.clear()
@@ -179,7 +253,7 @@ class StreamingAudioPlayer:
                     self._fading_tail = None
                 filled = take
 
-            while filled < n_samples:
+            while filled < n_samples and not self._paused:
                 if self._cur_audio is None:
                     if not self._chunks:
                         break

@@ -33,14 +33,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_v12_version_registry_and_lean_prompt_budget(tmp_path: Path) -> None:
-    spec = resolve_version("latest")
+    spec = resolve_version("v12")
     assert spec.tag == "v12"
     assert spec.semver == "12.0.0"
     assert spec.symbolic_world_model is True
     assert spec.async_escalation is True
     assert "v12_symbolic_world_model" in format_version_banner(spec)
-    # All previous versions v1..v11 remain intact and resolvable
-    for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12"):
+    # All previous versions v1..v13 remain intact and resolvable
+    for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"):
         assert tag in VERSION_SPECS
         assert resolve_version(tag).tag == tag
 

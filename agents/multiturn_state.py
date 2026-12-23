@@ -1436,6 +1436,58 @@ def truncate_spoken_segments(
     return heard
 
 
+def split_spoken_segments(
+    segments: Sequence[Tuple[str, float, float]],
+    *,
+    min_audible_sec: float = 0.04,
+) -> Tuple[str, str]:
+    """Split queued spoken clauses `(text, played_sec, total_sec)` into `(heard_prefix, unspoken_remainder)`.
+
+    Used by v13 full-duplex overlap & floor control so that when playback pauses on "Wait" or
+    a simultaneous-start collision, the model knows BOTH the exact words already heard by the user
+    AND the exact unspoken remainder it was about to say.
+    """
+    heard_parts: List[str] = []
+    remaining_parts: List[str] = []
+    cut_reached = False
+
+    for raw_text, played_sec, total_sec in segments:
+        clean = " ".join(str(raw_text or "").strip().split())
+        if not clean:
+            continue
+        if cut_reached:
+            remaining_parts.append(clean)
+            continue
+
+        p_sec = max(0.0, float(played_sec))
+        t_sec = max(0.0, float(total_sec))
+
+        if p_sec < min_audible_sec:
+            remaining_parts.append(clean)
+            cut_reached = True
+            continue
+
+        if t_sec <= 0.0 or p_sec >= t_sec * 0.94:
+            heard_parts.append(clean)
+            continue
+
+        words = clean.split()
+        if not words:
+            cut_reached = True
+            continue
+        frac = min(1.0, max(0.0, p_sec / t_sec))
+        keep = max(1, min(len(words), int(round(len(words) * frac))))
+        prefix = " ".join(words[:keep]).rstrip(",;:-—")
+        tail = " ".join(words[keep:]).strip()
+        if prefix:
+            heard_parts.append(prefix)
+        if tail:
+            remaining_parts.append(tail)
+        cut_reached = True
+
+    return " ".join(heard_parts).strip(), " ".join(remaining_parts).strip()
+
+
 def reconcile_interrupted_assistant_text(full_generated: str, heard_prefix: str) -> str:
     """Reconcile full LLM-generated text against the exact audio prefix heard before barge-in."""
     full_clean = " ".join(str(full_generated or "").strip().split())

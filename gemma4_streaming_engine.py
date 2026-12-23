@@ -893,8 +893,13 @@ class StreamingGemma4VoiceEngine:
         else:
             self._ple_zero_row = None
 
-        # Causal streaming audio encoder
+        # Causal streaming audio encoder (main conversation + lightweight zero-weight overlap probe)
         self.audio_encoder = StreamingGemma4AudioEncoder(self.model, self.processor.feature_extractor)
+        self._overlap_audio_encoder: Optional[StreamingGemma4AudioEncoder] = None
+        self._overlap_probe_cache: Optional[List[Any]] = None
+        self._overlap_probe_snap: Optional[List[Dict[str, Any]]] = None
+        self._overlap_label_ids: Optional[Dict[str, int]] = None
+        self._overlap_close_ids: Optional[List[int]] = None
 
         # Persistent KV cache (only 24 primary layers! Layers 24..41 share KV from <24)
         self.first_kv_shared_idx = int(self.text_model.first_kv_shared_layer_idx)  # 24
@@ -945,12 +950,14 @@ class StreamingGemma4VoiceEngine:
         self,
         h: mx.array,
         per_layer_inputs: Optional[mx.array],
+        target_cache: Optional[List[Any]] = None,
     ) -> None:
         """Exact 43%-skip prefill: updates persistent KV cache for Layers 0..23 ONLY.
 
         Because Layers 24..41 have NO KV cache and strictly consume donor KV from Layers <24,
         skipping Layers 24..41 during streaming prefill is 100% mathematically identical to a full pass.
         """
+        cache_ref = self.cache if target_cache is None else target_cache
         with self._mlx_lock:
             tm = self.text_model
             if tm.hidden_size_per_layer_input:
@@ -960,19 +967,19 @@ class StreamingGemma4VoiceEngine:
             else:
                 pli_list = [None] * self.first_kv_shared_idx
 
-            masks = tm._make_masks(h, self.cache + [None] * (len(tm.layers) - len(self.cache)), None)
+            masks = tm._make_masks(h, cache_ref + [None] * (len(tm.layers) - len(cache_ref)), None)
             for idx in range(self.first_kv_shared_idx):
                 h, _, _ = tm.layers[idx](
                     h,
                     masks[idx],
-                    self.cache[idx],
+                    cache_ref[idx],
                     per_layer_input=pli_list[idx],
                     shared_kv=None,
                     offset=None,
                 )
             # Materialize updated KV cache tensors so Metal frees intermediate activations
             to_eval = []
-            for c in self.cache:
+            for c in cache_ref:
                 for attr in (c.keys, c.values):
                     if attr is None:
                         continue
@@ -990,10 +997,12 @@ class StreamingGemma4VoiceEngine:
         per_layer_inputs: Optional[mx.array] = None,
         logits_to_keep: int = 1,
         return_h_norm: bool = False,
+        target_cache: Optional[List[Any]] = None,
     ) -> Tuple[mx.array, Optional[mx.array]]:
         """Run full 42-layer forward pass (with L24..41 prefix trimmed to `logits_to_keep`) and return logits."""
+        cache_ref = self.cache if target_cache is None else target_cache
         with self._mlx_lock:
-            full_cache = list(self.cache) + self._shared_kv_hints
+            full_cache = list(cache_ref) + self._shared_kv_hints
             h_norm = self.text_model(
                 inputs=input_ids,
                 inputs_embeds=inputs_embeds,
@@ -1007,16 +1016,24 @@ class StreamingGemma4VoiceEngine:
             mx.eval(logits)
             return logits, (h_norm if return_h_norm else None)
 
-    def prefill_text_ids_fast(self, token_ids: Sequence[int]) -> None:
+    def prefill_text_ids_fast(
+        self,
+        token_ids: Sequence[int],
+        target_cache: Optional[List[Any]] = None,
+    ) -> None:
         """Prefill text tokens through Layers 0..23 ONLY (43% faster than full prefill)."""
         if not token_ids:
             return
         ids_mx = mx.array([list(token_ids)], dtype=mx.int32)
         h = self.text_model.embed_tokens(ids_mx) * self.text_model.embed_scale
         pli = self.text_model.get_per_layer_inputs(ids_mx) if self.text_model.hidden_size_per_layer_input else None
-        self._run_layers_0_to_23(h, pli)
+        self._run_layers_0_to_23(h, pli, target_cache=target_cache)
 
-    def prefill_audio_embeds_fast(self, audio_embeds: mx.array) -> None:
+    def prefill_audio_embeds_fast(
+        self,
+        audio_embeds: mx.array,
+        target_cache: Optional[List[Any]] = None,
+    ) -> None:
         """Prefill streaming `[1, T_tok, 2560]` audio embeddings through Layers 0..23 ONLY!
 
         Uses the pre-cached PLE row 0 (zero PLE table access) and skips all 18 KV-shared layers.
@@ -1029,7 +1046,144 @@ class StreamingGemma4VoiceEngine:
             pli = mx.broadcast_to(self._ple_zero_row, (1, T, self._ple_zero_row.shape[2], self._ple_zero_row.shape[3]))
         else:
             pli = None
-        self._run_layers_0_to_23(h, pli)
+        self._run_layers_0_to_23(h, pli, target_cache=target_cache)
+
+    # ── Zero-RAM Native Semantic Overlap Probe (v13 Full-Duplex Floor Control) ──
+
+    _OVERLAP_PROBE_PROMPT = (
+        "You are a full-duplex call turn-taking classifier. Listen to the short user audio clip heard while the assistant was speaking.\n"
+        "Output ONLY ONE capital letter:\n"
+        "B = pure minimal backchannel ONLY (mm, mhm, uh-huh, yeah, yup, okay, right, sure, hmm, haan, achha, aama, sari) — user is passively listening; assistant keeps talking.\n"
+        "Y = floor handoff / yield (you go first, go ahead, sorry go ahead, no you go, after you, keep going, please continue, aap boliye, neenga sollunga) — user explicitly tells assistant to speak.\n"
+        "I = interruption, clarification, or new turn (wait, hold on, stop, what, sorry?, pardon, excuse me, no, actually, hey, ruko, nillu, or any question/request) — assistant MUST PAUSE immediately.\n"
+        "N = non-speech (silence, breath, cough, desk tap)."
+    )
+
+    def init_overlap_probe(self) -> float:
+        """Pre-prefill the frozen ~110-token overlap classifier prompt into a tiny detached KV cache.
+
+        Zero extra model weights; reuses `self.model.audio_tower` + `self.text_model` with a separate
+        scratch cache so live conversation KV is never touched.
+        """
+        t0 = time.monotonic()
+        if self._overlap_audio_encoder is None:
+            self._overlap_audio_encoder = StreamingGemma4AudioEncoder(
+                self.model, self.processor.feature_extractor
+            )
+        probe_cache = self._make_cache()
+        sys_text = f"<bos><|turn>system\n{self._OVERLAP_PROBE_PROMPT}<turn|>\n<|turn>user\n"
+        sys_ids = self.tokenizer.encode(sys_text, add_special_tokens=False) + [self.boa_id]
+        self.prefill_text_ids_fast(sys_ids, target_cache=probe_cache)
+        self._overlap_probe_snap = clone_kv_caches(probe_cache)
+        self._overlap_probe_cache = probe_cache
+        self._overlap_close_ids = list(self._user_audio_close_ids)
+
+        label_ids: Dict[str, int] = {}
+        for ch in ("B", "I", "Y", "N"):
+            ids = self.tokenizer.encode(ch, add_special_tokens=False)
+            if not ids:
+                raise RuntimeError(f"Tokenizer returned empty IDs for overlap label {ch!r}")
+            label_ids[ch] = int(ids[-1])
+        self._overlap_label_ids = label_ids
+        return (time.monotonic() - t0) * 1000.0
+
+    def classify_overlap_audio(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        backchannel_min_prob: float = 0.78,
+        yield_min_prob: float = 0.45,
+    ) -> Dict[str, Any]:
+        """Classify a short 16 kHz overlapping user clip into BACKCHANNEL / INTERRUPT / YIELD / NOISE.
+
+        Uses ONE forward pass over the pre-cached overlap prompt + 6..16 audio tokens (~95 ms on
+        Apple Silicon MLX, ~13 MB KV cache, 0 MB extra weights, never touches main conversation KV).
+        """
+        t0 = time.monotonic()
+        if self._overlap_probe_snap is None or self._overlap_probe_cache is None:
+            self.init_overlap_probe()
+        assert self._overlap_audio_encoder is not None
+        assert self._overlap_probe_cache is not None
+        assert self._overlap_probe_snap is not None
+        assert self._overlap_label_ids is not None
+        assert self._overlap_close_ids is not None
+
+        pcm = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        if pcm.size < int(0.08 * MIC_SR):
+            return {
+                "label": "NOISE",
+                "probs": {"B": 0.0, "I": 0.0, "Y": 0.0, "N": 1.0},
+                "latency_ms": (time.monotonic() - t0) * 1000.0,
+                "audio_tokens": 0,
+            }
+
+        # Pure silence / sub-noise floor fast exit (0.0 ms, avoids amplifying static)
+        peak = float(np.max(np.abs(pcm)))
+        rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2) + 1e-12))
+        if peak < 0.006 or rms < 0.0012:
+            return {
+                "label": "NOISE",
+                "probs": {"B": 0.0, "I": 0.0, "Y": 0.0, "N": 1.0},
+                "latency_ms": (time.monotonic() - t0) * 1000.0,
+                "audio_tokens": 0,
+            }
+
+        # Normalize clip peak gently so quiet "Mm" or "Wait" is crisp for USM Conformer
+        pcm = np.clip(pcm * min(6.0, 0.35 / peak), -1.0, 1.0).astype(np.float32)
+
+        # Restore frozen base probe cache (<0.5 ms) & encode clip offline in 1 shot
+        restore_kv_caches(self._overlap_probe_cache, self._overlap_probe_snap)
+        self._overlap_audio_encoder.reset()
+        with self._mlx_lock:
+            emb1 = self._overlap_audio_encoder.push_pcm(pcm, min_tokens=1)
+            emb2 = self._overlap_audio_encoder.flush()
+            parts = [e for e in (emb1, emb2) if e is not None and e.shape[1] > 0]
+            if not parts:
+                return {
+                    "label": "NOISE",
+                    "probs": {"B": 0.0, "I": 0.0, "Y": 0.0, "N": 1.0},
+                    "latency_ms": (time.monotonic() - t0) * 1000.0,
+                    "audio_tokens": 0,
+                }
+            audio_emb = mx.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+            n_audio_tok = int(audio_emb.shape[1])
+
+        self.prefill_audio_embeds_fast(audio_emb, target_cache=self._overlap_probe_cache)
+        close_ids = self._overlap_close_ids
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1], target_cache=self._overlap_probe_cache)
+        logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+            target_cache=self._overlap_probe_cache,
+        )
+        # Extract exact 4-way softmax over {B, I, Y, N}
+        last_logits = logits[0, -1, :]
+        keys = ("B", "I", "Y", "N")
+        sel_ids = mx.array([self._overlap_label_ids[k] for k in keys], dtype=mx.int32)
+        sel_vals = np.array(last_logits[sel_ids].astype(mx.float32).tolist(), dtype=np.float64)
+        sel_vals = sel_vals - float(np.max(sel_vals))
+        exps = np.exp(sel_vals)
+        probs_arr = exps / float(np.sum(exps) + 1e-12)
+        probs = {k: float(p) for k, p in zip(keys, probs_arr)}
+
+        # Calibrated decision rule: require clear confidence to ignore/keep talking;
+        # otherwise prefer safe pause (INTERRUPT) on ambiguous clips.
+        if probs["Y"] >= yield_min_prob and probs["Y"] >= probs["I"]:
+            label = "YIELD"
+        elif probs["B"] >= backchannel_min_prob and probs["B"] > probs["I"]:
+            label = "BACKCHANNEL"
+        elif probs["N"] >= 0.65 and probs["I"] < 0.25:
+            label = "NOISE"
+        else:
+            label = "INTERRUPT"
+
+        return {
+            "label": label,
+            "probs": probs,
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
+            "audio_tokens": n_audio_tok,
+        }
 
     def set_system_prompt(self, system_prompt: str) -> float:
         """Reset conversation KV cache and prefill the system prompt once (using L0..23 fast prefill)."""
