@@ -54,6 +54,14 @@ from mlx_vlm import load as mlx_vlm_load
 from mlx_vlm.models.base import create_attention_mask
 from mlx_vlm.models.cache import KVCache, QuantizedKVCache, RotatingKVCache
 
+from agents.speculative_listening import (
+    HypothesisPool,
+    SpeculativeDraft,
+    SpeculativeStats,
+    verify_greedy_draft,
+    verify_stochastic_draft,
+)
+
 MIC_SR = 16000
 DEFAULT_GEMMA4_E4B_MODEL = "mlx-community/gemma-4-e4b-it-4bit"
 
@@ -475,6 +483,42 @@ class StreamingGemma4AudioEncoder:
             ConformerLayerState() for _ in range(self.num_layers)
         ]
         self.emitted_audio_tokens: int = 0
+
+    def save_state(self) -> Dict[str, Any]:
+        """Lightweight exact snapshot of streaming audio encoder state for speculative rollback."""
+        return {
+            "mel_pcm_buf": self.mel_extractor._pcm_buf.copy(),
+            "mel_total_samples": int(self.mel_extractor.total_samples),
+            "mel_pending": self._mel_pending.copy(),
+            "prev_mel_frame": mx.array(self._prev_mel_frame) if self._prev_mel_frame is not None else None,
+            "prev_y0_frame": mx.array(self._prev_y0_frame) if self._prev_y0_frame is not None else None,
+            "layer_states": [
+                ConformerLayerState(
+                    k_cache=mx.array(st.k_cache) if st.k_cache is not None else None,
+                    v_cache=mx.array(st.v_cache) if st.v_cache is not None else None,
+                    conv_cache=mx.array(st.conv_cache) if st.conv_cache is not None else None,
+                )
+                for st in self._layer_states
+            ],
+            "emitted_audio_tokens": int(self.emitted_audio_tokens),
+        }
+
+    def load_state(self, state: Dict[str, Any]) -> None:
+        """Restore streaming audio encoder state in-place (<0.1 ms)."""
+        self.mel_extractor._pcm_buf = state["mel_pcm_buf"].copy()
+        self.mel_extractor.total_samples = int(state["mel_total_samples"])
+        self._mel_pending = state["mel_pending"].copy()
+        self._prev_mel_frame = mx.array(state["prev_mel_frame"]) if state["prev_mel_frame"] is not None else None
+        self._prev_y0_frame = mx.array(state["prev_y0_frame"]) if state["prev_y0_frame"] is not None else None
+        self._layer_states = [
+            ConformerLayerState(
+                k_cache=mx.array(st.k_cache) if st.k_cache is not None else None,
+                v_cache=mx.array(st.v_cache) if st.v_cache is not None else None,
+                conv_cache=mx.array(st.conv_cache) if st.conv_cache is not None else None,
+            )
+            for st in state["layer_states"]
+        ]
+        self.emitted_audio_tokens = int(state["emitted_audio_tokens"])
 
     def _sscp_step(self, mel_chunk: np.ndarray, is_final: bool = False) -> Optional[mx.array]:
         """Exact incremental 2x stride-2 SSCP convolution (`[1, T_mel, 128] -> [1, T_tok, 1024]`)."""
@@ -909,6 +953,12 @@ class StreamingGemma4VoiceEngine:
         self._base_cache_snap: Optional[List[Dict[str, Any]]] = None
         self._audio_turn_open: bool = False
         self._turn_start_snap: Optional[List[Dict[str, Any]]] = None
+        # v14 Speculative Listening state (zero extra weights; session-wide hypothesis pool)
+        self.hypothesis_pool: HypothesisPool = HypothesisPool(max_ngram=4, max_sequences=64, max_continuation=24)
+        self._active_spec_draft: Optional[SpeculativeDraft] = None
+        self._last_stashed_draft: Optional[SpeculativeDraft] = None
+        self._spec_pre_draft_snap: Optional[List[Dict[str, Any]]] = None
+        self._spec_audio_snap: Optional[Dict[str, Any]] = None
 
         if system_prompt:
             self.set_system_prompt(system_prompt)
@@ -1203,6 +1253,11 @@ class StreamingGemma4VoiceEngine:
         """Restore KV cache back to just after the system prompt (<1 ms)."""
         self.audio_encoder.reset()
         self._audio_turn_open = False
+        self._active_spec_draft = None
+        self._last_stashed_draft = None
+        self._spec_pre_draft_snap = None
+        self._spec_audio_snap = None
+        self.hypothesis_pool.clear()
         if self._base_cache_snap is not None:
             restore_kv_caches(self.cache, self._base_cache_snap)
         else:
@@ -1220,6 +1275,10 @@ class StreamingGemma4VoiceEngine:
     def begin_user_audio_turn(self, prefix_text: str = "") -> None:
         """Open a live streaming user audio turn (snapshots KV for rollback & prefills `<|turn>user\\n<|audio>`)."""
         self._turn_start_snap = self.snapshot_cache()
+        self._active_spec_draft = None
+        self._last_stashed_draft = None
+        self._spec_pre_draft_snap = None
+        self._spec_audio_snap = None
         self.audio_encoder.reset()
         ids = list(self._user_audio_open_ids)
         if prefix_text:
@@ -1249,6 +1308,10 @@ class StreamingGemma4VoiceEngine:
     def abort_user_audio_turn(self) -> None:
         """Roll back an aborted/false-alarm streaming audio turn to before `begin_user_audio_turn()`."""
         self.audio_encoder.reset()
+        self._active_spec_draft = None
+        self._last_stashed_draft = None
+        self._spec_pre_draft_snap = None
+        self._spec_audio_snap = None
         if self._turn_start_snap is not None:
             self.restore_cache(self._turn_start_snap)
             self._turn_start_snap = None
@@ -1333,6 +1396,630 @@ class StreamingGemma4VoiceEngine:
             tail_audio_tokens=tail_toks,
         )
         return stats
+
+    # ── v14 Speculative Listening: Idle-Window Silence Drafting & Single-Pass Verification ──
+
+    @property
+    def has_active_speculative_draft(self) -> bool:
+        return self._active_spec_draft is not None
+
+    def abort_speculative_draft(self) -> bool:
+        """Roll back an active idle-window speculative draft (<0.5 ms) when the user resumes speaking.
+
+        Stashes the drafted tokens (and any runner-up branch) into `self.hypothesis_pool` so
+        subsequent post-audio verification can still verify matching prefixes/tool-calls in 1 pass!
+        """
+        if self._active_spec_draft is None and self._spec_pre_draft_snap is None:
+            return False
+        if self._active_spec_draft is not None:
+            if len(self._active_spec_draft.draft_ids) >= 2:
+                self.hypothesis_pool.add(self._active_spec_draft.draft_ids)
+            if len(self._active_spec_draft.runner_up_ids) >= 2:
+                self.hypothesis_pool.add(self._active_spec_draft.runner_up_ids)
+            self._last_stashed_draft = self._active_spec_draft
+            self._active_spec_draft = None
+        if self._spec_pre_draft_snap is not None:
+            restore_kv_caches(self.cache, self._spec_pre_draft_snap)
+            self._spec_pre_draft_snap = None
+        if self._spec_audio_snap is not None:
+            self.audio_encoder.load_state(self._spec_audio_snap)
+            self._spec_audio_snap = None
+        self._audio_turn_open = True
+        return True
+
+    def speculative_draft_during_idle(
+        self,
+        *,
+        max_draft_tokens: int = 32,
+        budget_ms: float = 340.0,
+        temperature: float = 0.0,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.0,
+        tool_temperature: Optional[float] = None,
+        draft_runner_up: bool = True,
+        runner_up_max_tokens: int = 10,
+        abort_event: Optional[Any] = None,
+        stop_keep_event: Optional[Any] = None,
+    ) -> Optional[SpeculativeDraft]:
+        """Draft the upcoming response under the silence hypothesis during an idle listening window.
+
+        Snapshots KV + audio encoder state so if the user resumes speaking (`abort_event` or
+        `abort_speculative_draft()`), state rolls back losslessly in <0.5 ms while saving the
+        draft + runner-up branch into `self.hypothesis_pool`.
+        """
+        if not self._audio_turn_open:
+            return None
+        if abort_event is not None and abort_event.is_set():
+            return None
+
+        t0 = time.monotonic()
+        deadline_t = t0 + max(0.02, float(budget_ms) / 1000.0)
+
+        # Snapshot pre-draft state for <0.5 ms lossless rollback if user resumes talking
+        self._spec_pre_draft_snap = self.snapshot_cache()
+        self._spec_audio_snap = self.audio_encoder.save_state()
+        self._active_spec_draft = None
+        audio_toks_start = int(self.audio_encoder.emitted_audio_tokens)
+
+        def _rollback_aborted(draft_obj: SpeculativeDraft) -> None:
+            if len(draft_obj.draft_ids) >= 2:
+                self.hypothesis_pool.add(draft_obj.draft_ids)
+            if len(draft_obj.runner_up_ids) >= 2:
+                self.hypothesis_pool.add(draft_obj.runner_up_ids)
+            if draft_obj.draft_ids:
+                self._last_stashed_draft = draft_obj
+            if self._spec_pre_draft_snap is not None:
+                restore_kv_caches(self.cache, self._spec_pre_draft_snap)
+                self._spec_pre_draft_snap = None
+            if self._spec_audio_snap is not None:
+                self.audio_encoder.load_state(self._spec_audio_snap)
+                self._spec_audio_snap = None
+            self._active_spec_draft = None
+            self._audio_turn_open = True
+
+        # Flush residual mel tail (<160 ms) into L0..23 on the speculative branch
+        with self._mlx_lock:
+            tail_embeds = self.audio_encoder.flush()
+        if tail_embeds is not None and tail_embeds.shape[1] > 0:
+            self.prefill_audio_embeds_fast(tail_embeds)
+
+        close_ids = list(self._user_audio_close_ids)
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1])
+
+        post_close_snap = self.snapshot_cache() if draft_runner_up else None
+
+        logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+        )
+
+        # Capture runner-up first token (Observation 2: 88% of divergences happen at token 1!)
+        runner_up_first_id: Optional[int] = None
+        with self._mlx_lock:
+            first_row = np.asarray(logits[0, -1, :].astype(mx.float32))
+        if first_row.size >= 2:
+            top2 = np.argpartition(first_row, -2)[-2:]
+            top2 = top2[np.argsort(-first_row[top2])]
+            cand_ru = int(top2[1])
+            if cand_ru not in self.eos_ids:
+                runner_up_first_id = cand_ru
+
+        draft = SpeculativeDraft(
+            runner_up_first_id=runner_up_first_id,
+            audio_tokens_at_start=audio_toks_start,
+        )
+        cur_logits = logits
+        in_thought = False
+        visible_ids: List[int] = []
+        decoded_so_far = ""
+
+        for step_idx in range(max_draft_tokens):
+            if abort_event is not None and abort_event.is_set():
+                _rollback_aborted(draft)
+                return None
+            if step_idx > 0 and (
+                time.monotonic() >= deadline_t
+                or (stop_keep_event is not None and stop_keep_event.is_set())
+            ):
+                break
+
+            eff_temp = temperature
+            eff_rep = repetition_penalty
+            if tool_temperature is not None and decoded_so_far:
+                lo = decoded_so_far.rfind("<")
+                lc = decoded_so_far.rfind(">")
+                if lo > lc:
+                    eff_temp = float(tool_temperature)
+                    eff_rep = 1.0
+
+            with self._mlx_lock:
+                tok_id = self._sample_token(
+                    cur_logits,
+                    eff_temp,
+                    top_p,
+                    recent_ids=visible_ids,
+                    repetition_penalty=eff_rep,
+                )
+                # Store exact draft probability for lossless speculative sampling if needed later
+                row_f32 = np.asarray(cur_logits[0, -1, :].astype(mx.float32), dtype=np.float64)
+            if eff_temp > 1e-5:
+                sc = row_f32 / float(eff_temp)
+                sc -= float(np.max(sc))
+                ex = np.exp(sc)
+                q_prob = float(ex[tok_id] / (np.sum(ex) + 1e-12))
+            else:
+                q_prob = 1.0
+
+            if tok_id in self.eos_ids:
+                draft.finished_eos = True
+                break
+
+            draft.draft_ids.append(tok_id)
+            draft.draft_probs.append(q_prob)
+
+            if tok_id == self.soc_id:
+                in_thought = True
+                piece = ""
+            elif tok_id == self.eoc_id:
+                in_thought = False
+                piece = ""
+            elif in_thought:
+                piece = ""
+            else:
+                visible_ids.append(tok_id)
+                full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
+                piece = full_str[len(decoded_so_far) :]
+                decoded_so_far = full_str
+            draft.draft_pieces.append(piece)
+
+            # Advance KV cache with drafted token and compute next logits
+            cur_logits, _ = self._run_full_and_logits(
+                input_ids=mx.array([[tok_id]], dtype=mx.int32),
+                logits_to_keep=1,
+            )
+
+        if abort_event is not None and abort_event.is_set():
+            _rollback_aborted(draft)
+            return None
+
+        draft.last_logits = cur_logits
+        draft.in_thought = in_thought
+        draft.visible_ids = list(visible_ids)
+        draft.decoded_so_far = decoded_so_far
+
+        # Observation 2: if primary finished EOS with idle time left, draft runner-up branch into pool!
+        if (
+            draft_runner_up
+            and draft.finished_eos
+            and runner_up_first_id is not None
+            and post_close_snap is not None
+            and time.monotonic() < deadline_t
+            and not (stop_keep_event is not None and stop_keep_event.is_set())
+        ):
+            post_primary_snap = self.snapshot_cache()
+            restore_kv_caches(self.cache, post_close_snap)
+            self.prefill_text_ids_fast([close_ids[-1]])
+            ru_ids = [runner_up_first_id]
+            ru_logits, _ = self._run_full_and_logits(
+                input_ids=mx.array([[runner_up_first_id]], dtype=mx.int32),
+                logits_to_keep=1,
+            )
+            for _ in range(max(1, runner_up_max_tokens - 1)):
+                if (
+                    (abort_event is not None and abort_event.is_set())
+                    or (stop_keep_event is not None and stop_keep_event.is_set())
+                    or time.monotonic() >= deadline_t
+                ):
+                    break
+                with self._mlx_lock:
+                    nxt = int(mx.argmax(ru_logits[:, -1, :], axis=-1).item())
+                if nxt in self.eos_ids:
+                    break
+                ru_ids.append(nxt)
+                ru_logits, _ = self._run_full_and_logits(
+                    input_ids=mx.array([[nxt]], dtype=mx.int32),
+                    logits_to_keep=1,
+                )
+            draft.runner_up_ids = ru_ids
+            if len(ru_ids) >= 2:
+                self.hypothesis_pool.add(ru_ids)
+            restore_kv_caches(self.cache, post_primary_snap)
+
+        if len(draft.draft_ids) >= 2:
+            self.hypothesis_pool.add(draft.draft_ids)
+
+        draft.draft_elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self._active_spec_draft = draft
+        return draft
+
+    def finish_user_audio_with_speculative_listening(
+        self,
+        suffix_text: str = "",
+        *,
+        max_tokens: int = 160,
+        temperature: float = 0.0,
+        top_p: float = 0.95,
+        repetition_penalty: float = 1.0,
+        tool_temperature: Optional[float] = None,
+        verify_chunk: int = 16,
+        cancel_event: Optional[Any] = None,
+        return_continuous_features: bool = False,
+    ) -> Generator[StreamingTokenStep, None, Dict[str, Any]]:
+        """Commit an idle-window draft at ~0 ms TTFT OR verify losslessly in 1 pass when new audio arrived.
+
+        Fast Path A (zero new audio arrived since idle-window draft):
+          All drafted tokens are already exact on the live KV cache -> emitted immediately at ~0.2 ms TTFT
+          with 0 verification passes, then seamlessly continues decoding if EOS wasn't reached yet.
+
+        Fast Path B (new audio arrived after drafting / hypothesis pool populated):
+          Runs multi-token lossless verification (Equation 3 greedy or Leviathan et al. speculative sampling)
+          against the stashed draft & cross-chunk `HypothesisPool` (including runner-up branch).
+        """
+        t_end_speech = time.monotonic()
+
+        # ── Fast Path A: Exact Zero-Pass Commit (no new audio since speculative draft!) ──
+        if self._active_spec_draft is not None and not suffix_text:
+            draft = self._active_spec_draft
+            self._active_spec_draft = None
+            self._spec_pre_draft_snap = None
+            self._spec_audio_snap = None
+            self._audio_turn_open = False
+
+            generated_ids = list(draft.draft_ids)
+            visible_ids = list(draft.visible_ids)
+            decoded_so_far = draft.decoded_so_far
+            in_thought = draft.in_thought
+            finished_naturally = draft.finished_eos
+            ttft_ms = (time.monotonic() - t_end_speech) * 1000.0
+
+            # Emit all pre-drafted tokens immediately at t = 0 ms!
+            for tid, piece in zip(draft.draft_ids, draft.draft_pieces):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                yield StreamingTokenStep(token_id=tid, text_piece=piece)
+
+            post_passes = 0
+            cur_logits = draft.last_logits
+            # Seamlessly continue decoding if draft hadn't reached EOS yet
+            if (
+                not finished_naturally
+                and cur_logits is not None
+                and len(generated_ids) < max_tokens
+                and (cancel_event is None or not cancel_event.is_set())
+            ):
+                for _ in range(max_tokens - len(generated_ids)):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    eff_temp = temperature
+                    eff_rep = repetition_penalty
+                    if tool_temperature is not None and decoded_so_far:
+                        lo = decoded_so_far.rfind("<")
+                        lc = decoded_so_far.rfind(">")
+                        if lo > lc:
+                            eff_temp = float(tool_temperature)
+                            eff_rep = 1.0
+                    with self._mlx_lock:
+                        tok_id = self._sample_token(
+                            cur_logits,
+                            eff_temp,
+                            top_p,
+                            recent_ids=visible_ids,
+                            repetition_penalty=eff_rep,
+                        )
+                    if tok_id in self.eos_ids:
+                        finished_naturally = True
+                        break
+                    generated_ids.append(tok_id)
+                    if tok_id == self.soc_id:
+                        in_thought = True
+                        piece = ""
+                    elif tok_id == self.eoc_id:
+                        in_thought = False
+                        piece = ""
+                    elif in_thought:
+                        piece = ""
+                    else:
+                        visible_ids.append(tok_id)
+                        full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
+                        piece = full_str[len(decoded_so_far) :]
+                        decoded_so_far = full_str
+                    yield StreamingTokenStep(token_id=tok_id, text_piece=piece)
+                    if len(generated_ids) >= max_tokens or (cancel_event is not None and cancel_event.is_set()):
+                        break
+                    cur_logits, _ = self._run_full_and_logits(
+                        input_ids=mx.array([[tok_id]], dtype=mx.int32),
+                        logits_to_keep=1,
+                    )
+                    post_passes += 1
+
+            if finished_naturally or (cancel_event is None or not cancel_event.is_set()):
+                self.prefill_text_ids_fast(self._model_close_ids)
+            if len(generated_ids) >= 2:
+                self.hypothesis_pool.add(generated_ids)
+
+            total_ms = (time.monotonic() - t_end_speech) * 1000.0
+            n_gen = len(generated_ids)
+            sp_stats = SpeculativeStats(
+                mode="zero_pass_commit",
+                drafted_tokens=len(draft.draft_ids),
+                accepted_tokens=len(draft.draft_ids),
+                total_tokens=n_gen,
+                post_audio_passes=post_passes,
+                draft_ms=draft.draft_elapsed_ms,
+                post_endpoint_ttft_ms=ttft_ms,
+                post_endpoint_total_ms=total_ms,
+            )
+            return {
+                "ttft_ms": ttft_ms,
+                "tail_audio_tokens": 0,
+                "total_audio_tokens": self.audio_encoder.emitted_audio_tokens,
+                "generated_tokens": n_gen,
+                "decode_tok_per_sec": (n_gen / max(1e-6, total_ms / 1000.0)) if n_gen > 0 else 0.0,
+                "text": decoded_so_far,
+                "finished_naturally": finished_naturally,
+                "speculative": {
+                    "mode": sp_stats.mode,
+                    "drafted_tokens": sp_stats.drafted_tokens,
+                    "accepted_tokens": sp_stats.accepted_tokens,
+                    "post_audio_passes": sp_stats.post_audio_passes,
+                    "mat": round(sp_stats.mat, 2),
+                    "draft_ms": round(sp_stats.draft_ms, 1),
+                    "total_ms": round(total_ms, 1),
+                },
+            }
+
+        # ── Fast Path B: Lossless Multi-Token Verification + Hypothesis Pool (after new audio arrived!) ──
+        stashed = self._last_stashed_draft
+        self._last_stashed_draft = None
+        if self._active_spec_draft is not None:
+            # suffix_text was passed -> roll back and verify cleanly
+            self.abort_speculative_draft()
+            stashed = self._last_stashed_draft
+            self._last_stashed_draft = None
+
+        init_draft = (
+            list(stashed.draft_ids[:verify_chunk])
+            if (stashed is not None and stashed.draft_ids)
+            else self.hypothesis_pool.best_initial_draft(max_tokens=verify_chunk)
+        )
+        init_probs = (
+            list(stashed.draft_probs[: len(init_draft)])
+            if (stashed is not None and stashed.draft_probs)
+            else [1.0] * len(init_draft)
+        )
+
+        # If no candidate draft exists at all, run standard autoregressive finish cleanly
+        if not init_draft:
+            return (
+                yield from self.finish_user_audio_and_start_reply(
+                    suffix_text=suffix_text,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    tool_temperature=tool_temperature,
+                    cancel_event=cancel_event,
+                    return_continuous_features=return_continuous_features,
+                )
+            )
+
+        if not self._audio_turn_open:
+            raise RuntimeError("No active user audio turn.")
+
+        with self._mlx_lock:
+            tail_embeds = self.audio_encoder.flush()
+        tail_toks = 0
+        if tail_embeds is not None and tail_embeds.shape[1] > 0:
+            self.prefill_audio_embeds_fast(tail_embeds)
+            tail_toks = int(tail_embeds.shape[1])
+        self._audio_turn_open = False
+
+        if suffix_text:
+            close_ids = (
+                [self.eoa_id]
+                + self.tokenizer.encode(f"\n{suffix_text}", add_special_tokens=False)
+                + [self.eot_id, self.nl_id]
+                + self.tokenizer.encode("<|turn>model\n", add_special_tokens=False)
+            )
+        else:
+            close_ids = list(self._user_audio_close_ids)
+
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1])
+
+        generated_ids: List[int] = []
+        visible_ids: List[int] = []
+        decoded_so_far = ""
+        in_thought = False
+        finished_naturally = False
+        post_passes = 0
+        total_drafted = 0
+        total_accepted = 0
+        pool_hits = 0
+        runner_up_hit = False
+        ttft_ms = 0.0
+
+        anchor_id = close_ids[-1]
+        cand_ids = init_draft
+        cand_probs = init_probs
+        first_pass = True
+
+        while len(generated_ids) < max_tokens:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+
+            rem_budget = max_tokens - len(generated_ids)
+            if cand_ids:
+                cand_ids = cand_ids[: max(1, rem_budget - 1)] if rem_budget > 1 else []
+            if cand_ids:
+                pre_pass_snap = self.snapshot_cache()
+                seq = [anchor_id] + cand_ids
+                logits, _ = self._run_full_and_logits(
+                    input_ids=mx.array([seq], dtype=mx.int32),
+                    logits_to_keep=len(seq),
+                )
+                post_passes += 1
+                total_drafted += len(cand_ids)
+                if first_pass:
+                    ttft_ms = (time.monotonic() - t_end_speech) * 1000.0
+                    first_pass = False
+
+                with self._mlx_lock:
+                    logits_np = np.asarray(logits[0].astype(mx.float32))
+
+                eff_temp = temperature
+                if tool_temperature is not None and decoded_so_far:
+                    lo = decoded_so_far.rfind("<")
+                    lc = decoded_so_far.rfind(">")
+                    if lo > lc:
+                        eff_temp = float(tool_temperature)
+
+                if eff_temp <= 1e-5:
+                    committed, n_acc, hit_eos = verify_greedy_draft(
+                        cand_ids, logits_np, eos_ids=self.eos_ids
+                    )
+                else:
+                    committed, n_acc, hit_eos = verify_stochastic_draft(
+                        cand_ids,
+                        cand_probs,
+                        logits_np,
+                        temperature=eff_temp,
+                        top_p=top_p,
+                        eos_ids=self.eos_ids,
+                    )
+
+                total_accepted += n_acc
+                if n_acc < len(cand_ids):
+                    # Exact KV trim back to anchor + accepted prefix via fast L0..23 prefill!
+                    restore_kv_caches(self.cache, pre_pass_snap)
+                    self.prefill_text_ids_fast([anchor_id] + cand_ids[:n_acc])
+
+                for tok_id in committed:
+                    generated_ids.append(tok_id)
+                    if tok_id == self.soc_id:
+                        in_thought = True
+                        piece = ""
+                    elif tok_id == self.eoc_id:
+                        in_thought = False
+                        piece = ""
+                    elif in_thought:
+                        piece = ""
+                    else:
+                        visible_ids.append(tok_id)
+                        full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
+                        piece = full_str[len(decoded_so_far) :]
+                        decoded_so_far = full_str
+                    yield StreamingTokenStep(token_id=tok_id, text_piece=piece)
+
+                if hit_eos or len(generated_ids) >= max_tokens:
+                    finished_naturally = hit_eos
+                    if committed:
+                        self.prefill_text_ids_fast([committed[-1]])
+                    break
+
+                anchor_id = committed[-1]
+                if (
+                    len(generated_ids) == 1
+                    and stashed is not None
+                    and stashed.runner_up_first_id is not None
+                    and generated_ids[0] == stashed.runner_up_first_id
+                ):
+                    runner_up_hit = True
+                # Look up longest matching suffix in cross-chunk HypothesisPool (includes runner-up branch!)
+                cand_ids = self.hypothesis_pool.lookup(generated_ids, max_tokens=verify_chunk)
+                if cand_ids:
+                    pool_hits += 1
+                    cand_probs = [1.0] * len(cand_ids)
+            else:
+                # Standard single-token step when pool has no continuation
+                logits, _ = self._run_full_and_logits(
+                    input_ids=mx.array([[anchor_id]], dtype=mx.int32),
+                    logits_to_keep=1,
+                )
+                post_passes += 1
+                if first_pass:
+                    ttft_ms = (time.monotonic() - t_end_speech) * 1000.0
+                    first_pass = False
+
+                eff_temp = temperature
+                eff_rep = repetition_penalty
+                if tool_temperature is not None and decoded_so_far:
+                    lo = decoded_so_far.rfind("<")
+                    lc = decoded_so_far.rfind(">")
+                    if lo > lc:
+                        eff_temp = float(tool_temperature)
+                        eff_rep = 1.0
+                with self._mlx_lock:
+                    tok_id = self._sample_token(
+                        logits,
+                        eff_temp,
+                        top_p,
+                        recent_ids=visible_ids,
+                        repetition_penalty=eff_rep,
+                    )
+                if tok_id in self.eos_ids:
+                    finished_naturally = True
+                    break
+                generated_ids.append(tok_id)
+                if tok_id == self.soc_id:
+                    in_thought = True
+                    piece = ""
+                elif tok_id == self.eoc_id:
+                    in_thought = False
+                    piece = ""
+                elif in_thought:
+                    piece = ""
+                else:
+                    visible_ids.append(tok_id)
+                    full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
+                    piece = full_str[len(decoded_so_far) :]
+                    decoded_so_far = full_str
+                yield StreamingTokenStep(token_id=tok_id, text_piece=piece)
+                anchor_id = tok_id
+                cand_ids = self.hypothesis_pool.lookup(generated_ids, max_tokens=verify_chunk)
+                if cand_ids:
+                    pool_hits += 1
+                    cand_probs = [1.0] * len(cand_ids)
+
+        if finished_naturally or (cancel_event is None or not cancel_event.is_set()):
+            self.prefill_text_ids_fast(self._model_close_ids)
+        if len(generated_ids) >= 2:
+            self.hypothesis_pool.add(generated_ids)
+
+        total_ms = (time.monotonic() - t_end_speech) * 1000.0
+        n_gen = len(generated_ids)
+        sp_stats = SpeculativeStats(
+            mode="verified_speculative",
+            drafted_tokens=total_drafted,
+            accepted_tokens=total_accepted,
+            total_tokens=n_gen,
+            post_audio_passes=post_passes,
+            pool_hits=pool_hits,
+            runner_up_hit=runner_up_hit,
+            draft_ms=stashed.draft_elapsed_ms if stashed is not None else 0.0,
+            post_endpoint_ttft_ms=ttft_ms,
+            post_endpoint_total_ms=total_ms,
+        )
+        return {
+            "ttft_ms": ttft_ms,
+            "tail_audio_tokens": tail_toks,
+            "total_audio_tokens": self.audio_encoder.emitted_audio_tokens,
+            "generated_tokens": n_gen,
+            "decode_tok_per_sec": (n_gen / max(1e-6, total_ms / 1000.0)) if n_gen > 0 else 0.0,
+            "text": decoded_so_far,
+            "finished_naturally": finished_naturally,
+            "speculative": {
+                "mode": sp_stats.mode,
+                "drafted_tokens": sp_stats.drafted_tokens,
+                "accepted_tokens": sp_stats.accepted_tokens,
+                "post_audio_passes": sp_stats.post_audio_passes,
+                "pool_hits": sp_stats.pool_hits,
+                "runner_up_hit": sp_stats.runner_up_hit,
+                "mat": round(sp_stats.mat, 2),
+                "total_ms": round(total_ms, 1),
+            },
+        }
 
     def stream_reply_from_text_turn(
         self,

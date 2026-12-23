@@ -1,13 +1,13 @@
 """Ergonomic CLI entry point (`voice-agent`) for Gemma 4 E4B Full-Duplex Voice Agent.
 
 Makes cloning, configuring, diagnosing, and running a hands-free voice agent a 1-command experience:
-  - `voice-agent`                          Start default hands-free assistant (v13)
+  - `voice-agent`                          Start default hands-free assistant (v14)
   - `voice-agent --profile logistics`      Start freight dispatch profile
   - `voice-agent --config my_agent.yaml`   Start with your own YAML tool config
   - `voice-agent init`                     Interactive 30-second setup wizard (.env + defaults)
   - `voice-agent doctor`                   Check Apple Silicon, Swift/VPIO, mic, API keys & models
   - `voice-agent profiles`                 List built-in YAML profiles
-  - `voice-agent versions`                 List major versions (v1..v13)
+  - `voice-agent versions`                 List major versions (v1..v14)
   - `voice-agent serve [--port 8080]`      Run the FastAPI / WebSocket server + browser client
 """
 
@@ -94,8 +94,8 @@ def cmd_profiles() -> int:
 
 
 def cmd_versions() -> int:
-    print("Available Gemma 4 E4B Streaming Voice Agent Versions (v1 -> v13):\n")
-    for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"):
+    print("Available Gemma 4 E4B Streaming Voice Agent Versions (v1 -> v14):\n")
+    for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"):
         sp = VERSION_SPECS[tag]
         print(f"  {tag:<4} (v{sp.semver:<6}) — {sp.codename}")
         print(f"       {sp.summary}\n")

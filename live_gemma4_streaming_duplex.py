@@ -438,6 +438,7 @@ def _run_multihop_turn(
     session_state: Optional[SessionWorldState] = None,
     applied_rules_by_tool: Optional[Dict[str, List[str]]] = None,
     escalation_rescue: bool = False,
+    use_speculative: bool = False,
 ) -> Dict[str, Any]:
     """Run a streaming audio reply with up to `max_meta_hops` instant `<1 ms` `tool_search` -> `tool_execute` hops!
 
@@ -487,14 +488,24 @@ def _run_multihop_turn(
         ignore_resolved = (hop > 0)
 
         if hop == 0:
-            gen = engine.finish_user_audio_and_start_reply(
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                repetition_penalty=repetition_penalty,
-                tool_temperature=tool_temperature,
-                cancel_event=cancel_event,
-            )
+            if use_speculative:
+                gen = engine.finish_user_audio_with_speculative_listening(
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    tool_temperature=tool_temperature,
+                    cancel_event=cancel_event,
+                )
+            else:
+                gen = engine.finish_user_audio_and_start_reply(
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    tool_temperature=tool_temperature,
+                    cancel_event=cancel_event,
+                )
         else:
             assert next_meta_prompt is not None
             gen = engine.stream_reply_from_text_turn(
@@ -676,6 +687,7 @@ def _run_multihop_turn(
         "ttft_ms": first_ttft_ms if first_ttft_ms is not None else float(last_stats.get("ttft_ms", 0.0)),
         "decode_tok_per_sec": float(last_stats.get("decode_tok_per_sec", 0.0)),
         "cmds": all_cmds,
+        "speculative": last_stats.get("speculative"),
     }
 
 
@@ -1432,6 +1444,14 @@ def run_live(args: argparse.Namespace) -> None:
             flush=True,
         )
 
+    # v14 Speculative Listening (arXiv:2611.06982 — idle-window silence-hypothesis pre-decoding + lossless verify)
+    spec_listening_enabled = spec.speculative_listening and not getattr(args, "no_speculative_listening", False)
+    if spec_listening_enabled:
+        print(
+            "[SpecListen] Ready | v14 idle-window pre-decoding + lossless multi-token verification (0 extra weights)",
+            flush=True,
+        )
+
     delivery_q = ProactiveDeliveryQueue(
         normal_idle_s=0.65 if spec.proactive_delivery_queue else 0.0,
         urgent_idle_s=0.15 if spec.proactive_delivery_queue else 0.0,
@@ -1706,6 +1726,32 @@ def run_live(args: argparse.Namespace) -> None:
     is_ducked = False
     last_user_voice_t = time.monotonic()
 
+    # v14 Speculative Listening background draft thread state
+    spec_thread: Optional[threading.Thread] = None
+    spec_abort_ev = threading.Event()
+    spec_stop_keep_ev = threading.Event()
+    spec_started_for_pause = False
+
+    def _cancel_and_rollback_spec() -> None:
+        nonlocal spec_thread, spec_started_for_pause
+        if spec_thread is not None:
+            spec_abort_ev.set()
+            spec_thread.join()
+            spec_thread = None
+        if engine.has_active_speculative_draft:
+            engine.abort_speculative_draft()
+        spec_abort_ev.clear()
+        spec_stop_keep_ev.clear()
+        spec_started_for_pause = False
+
+    def _finish_spec_keep_draft() -> None:
+        nonlocal spec_thread
+        if spec_thread is not None:
+            spec_stop_keep_ev.set()
+            spec_thread.join()
+            spec_thread = None
+        spec_stop_keep_ev.clear()
+
     _drain_mic_queue()
     last_spoken_lang = args.lang if args.lang != "auto" else "en"
     decode_temp = spec.default_temperature if args.temperature is None else float(args.temperature)
@@ -1931,6 +1977,9 @@ def run_live(args: argparse.Namespace) -> None:
                             turn_prefix = " ".join(prefix_parts)
 
                             engine.begin_user_audio_turn(prefix_text=turn_prefix)
+                            spec_started_for_pause = False
+                            spec_abort_ev.clear()
+                            spec_stop_keep_ev.clear()
                             pre_roll.clear()
                             pcm_accum = [agc.process(ov_pcm)]
                             continue
@@ -2001,6 +2050,9 @@ def run_live(args: argparse.Namespace) -> None:
                         turn_prefix = " ".join(prefix_parts)
 
                         engine.begin_user_audio_turn(prefix_text=turn_prefix)
+                        spec_started_for_pause = False
+                        spec_abort_ev.clear()
+                        spec_stop_keep_ev.clear()
                         # Stream pre-roll immediately into causal Conformer + L0..23 (with causal AGC)!
                         init_pcm = agc.process(np.concatenate(list(pre_roll)))
                         pre_roll.clear()
@@ -2021,6 +2073,10 @@ def run_live(args: argparse.Namespace) -> None:
                         or (not is_playing and frame_db >= (speech_gate_db - 14.0) and prob >= 0.65)
                     )
                     if keep_speech:
+                        # v14: User resumed talking -> instantly abort & roll back any speculative draft (<0.3 ms)
+                        # while stashing its tokens + runner-up branch into HypothesisPool for later verification!
+                        if spec_thread is not None or engine.has_active_speculative_draft:
+                            _cancel_and_rollback_spec()
                         # If user paused >= 160 ms (5 frames) and resumed talking, mark a mid-thought pause!
                         if silence_frames >= 5:
                             in_turn_pauses += 1
@@ -2044,7 +2100,11 @@ def run_live(args: argparse.Namespace) -> None:
 
                     # Stream audio chunk into causal Conformer + L0..23 WHILE user is still speaking!
                     buffered_samples = sum(x.size for x in pcm_accum)
-                    if buffered_samples >= int(MIC_SR * args.chunk_ms / 1000):
+                    if (
+                        buffered_samples >= int(MIC_SR * args.chunk_ms / 1000)
+                        and spec_thread is None
+                        and not engine.has_active_speculative_draft
+                    ):
                         chunk = np.concatenate(pcm_accum)
                         pcm_accum.clear()
                         engine.stream_user_audio_chunk(chunk, min_tokens=min_tok)
@@ -2064,6 +2124,48 @@ def run_live(args: argparse.Namespace) -> None:
                             cur_sp_sec, int(silence_end_frames * 32)
                         )
                         silence_end_frames = max(silence_end_frames, int(round(eff_ep_ms / 32.0)))
+
+                    # v14 Speculative Listening: once trailing silence reaches 224 ms (frame 7), Metal GPU is
+                    # completely idle until endpointing — pre-decode the reply under the silence hypothesis!
+                    if (
+                        spec_listening_enabled
+                        and not keep_speech
+                        and silence_frames == 7
+                        and not spec_started_for_pause
+                        and spec_thread is None
+                        and speech_frames >= min_speech_frames
+                        and silence_end_frames >= 10
+                        and not (
+                            overlap_ctrl is not None
+                            and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
+                        )
+                    ):
+                        if pcm_accum:
+                            engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
+                            pcm_accum.clear()
+                        rem_idle_ms = max(80.0, float(silence_end_frames - silence_frames) * 32.0 - 20.0)
+                        spec_abort_ev.clear()
+                        spec_stop_keep_ev.clear()
+                        spec_started_for_pause = True
+
+                        def _run_spec_draft(_budget: float = rem_idle_ms) -> None:
+                            try:
+                                engine.speculative_draft_during_idle(
+                                    max_draft_tokens=min(48, args.max_tokens),
+                                    budget_ms=_budget,
+                                    temperature=decode_temp,
+                                    top_p=decode_top_p,
+                                    repetition_penalty=rep_pen,
+                                    tool_temperature=tool_temp,
+                                    abort_event=spec_abort_ev,
+                                    stop_keep_event=spec_stop_keep_ev,
+                                )
+                            except Exception as exc:
+                                print(f"[SpecListen] Draft worker note: {exc}", flush=True)
+
+                        spec_thread = threading.Thread(target=_run_spec_draft, daemon=True)
+                        spec_thread.start()
+
                     if silence_frames >= silence_end_frames:
                         in_speech = False
                         peak_raw_db = max(turn_raw_dbs) if turn_raw_dbs else -100.0
@@ -2071,6 +2173,7 @@ def run_live(args: argparse.Namespace) -> None:
                         if speech_frames < min_speech_frames or (
                             speech_frames < 12 and peak_raw_db < (speech_gate_db + 3.0)
                         ):
+                            _cancel_and_rollback_spec()
                             pcm_accum.clear()
                             turn_raw_pcm.clear()
                             engine.abort_user_audio_turn()
@@ -2094,6 +2197,7 @@ def run_live(args: argparse.Namespace) -> None:
                             if post_act.kind == "RESUME_PAUSED_AUDIO":
                                 if post_act.log_msg:
                                     print(f"\n{post_act.log_msg}", flush=True)
+                                _cancel_and_rollback_spec()
                                 pcm_accum.clear()
                                 engine.abort_user_audio_turn()
                                 resumed = bool(player.resume()) if hasattr(player, "resume") else False
@@ -2135,6 +2239,7 @@ def run_live(args: argparse.Namespace) -> None:
                             elif post_act.kind == "YIELD_PROMPT":
                                 if post_act.log_msg:
                                     print(f"\n{post_act.log_msg}", flush=True)
+                                _cancel_and_rollback_spec()
                                 pcm_accum.clear()
                                 engine.abort_user_audio_turn()
                                 if hasattr(player, "discard_paused"):
@@ -2156,8 +2261,14 @@ def run_live(args: argparse.Namespace) -> None:
                                 overlap_ctrl.floor.turn_started_via_interrupt = False
                                 overlap_ctrl.floor.turn_started_via_collision = False
 
-                        if pcm_accum:
+                        # v14: Stop any still-running idle draft cleanly while KEEPING drafted tokens for Fast Path A!
+                        _finish_spec_keep_draft()
+                        spec_started_for_pause = False
+
+                        if pcm_accum and not engine.has_active_speculative_draft:
                             engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
+                            pcm_accum.clear()
+                        else:
                             pcm_accum.clear()
                         turn_raw_pcm.clear()
                         # v5.0 Adaptive User Pace Mirroring: gently bias assistant speed toward crisp vs relaxed turns
@@ -2196,6 +2307,7 @@ def run_live(args: argparse.Namespace) -> None:
                                 session_state=session_state,
                                 applied_rules_by_tool=applied_rules_by_tool,
                                 escalation_rescue=(escalation_mgr is not None),
+                                use_speculative=spec_listening_enabled,
                             )
                         finally:
                             llm_busy_ev.clear()
@@ -2231,10 +2343,17 @@ def run_live(args: argparse.Namespace) -> None:
                         if spec.auto_user_memory and clean_txt:
                             if memory_store.maybe_extract_from_assistant_reply(clean_txt):
                                 memory_store.save()
+                        spec_info = stats.get("speculative")
+                        spec_tag = ""
+                        if isinstance(spec_info, dict):
+                            if spec_info.get("mode") == "zero_pass_commit":
+                                spec_tag = f" | spec=0-pass({spec_info.get('drafted_tokens', 0)}tok)"
+                            elif spec_info.get("mode") == "verified_speculative":
+                                spec_tag = f" | spec=verify(mat={spec_info.get('mat', 1.0):.2f}x)"
                         print(
                             f"[Assistant v{spec.semver}] (TTFT={stats['ttft_ms']:.0f}ms | "
                             f"{stats['decode_tok_per_sec']:.1f} tok/s | "
-                            f"kv={engine.kv_seq_len} | MLX={get_mlx_active_gb():.2f}GB): {clean_txt}",
+                            f"kv={engine.kv_seq_len} | MLX={get_mlx_active_gb():.2f}GB{spec_tag}): {clean_txt}",
                             flush=True,
                         )
                         if args.save_session:
@@ -2276,6 +2395,7 @@ def run_live(args: argparse.Namespace) -> None:
     except KeyboardInterrupt:
         print("\n[Live] Stopping...")
     finally:
+        _cancel_and_rollback_spec()
         clause_q.put(None)
         if args.save_session and session_turns:
             try:
@@ -2311,9 +2431,9 @@ def run_live(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="True-Streaming Full-Duplex MLX Gemma 4 E4B Voice Agent (v1.0 - v13.0)")
-    p.add_argument("--version", type=str, default="v13", help="Major version to run: v1..v13 (default: v13)")
-    p.add_argument("--list_versions", action="store_true", help="Print all major versions (v1.0 - v13.0) and exit")
+    p = argparse.ArgumentParser(description="True-Streaming Full-Duplex MLX Gemma 4 E4B Voice Agent (v1.0 - v14.0)")
+    p.add_argument("--version", type=str, default="v14", help="Major version to run: v1..v14 (default: v14)")
+    p.add_argument("--list_versions", action="store_true", help="Print all major versions (v1.0 - v14.0) and exit")
     p.add_argument("--model", type=str, default=DEFAULT_GEMMA4_E4B_MODEL, help="HF model ID or local lean checkpoint dir")
     p.add_argument("--adapter", type=str, default=None, help="Optional LoRA adapter path, HF repo ID, or 'none' for base Gemma 4 E4B")
     p.add_argument("-p", "--profile", "--config", dest="profile", type=str, default=None, help="Short profile name (assistant, logistics, retail) or YAML config path")
@@ -2323,6 +2443,7 @@ def main() -> None:
     p.add_argument("--no_escalation", action="store_true", help="v11+: Disable async escalation layer")
     p.add_argument("--no_world_model", action="store_true", help="v12: Disable Continual Symbolic World Model")
     p.add_argument("--no_overlap_control", action="store_true", help="v13: Disable Semantic Full-Duplex Overlap & Floor Control")
+    p.add_argument("--no_speculative_listening", action="store_true", help="v14: Disable Speculative Listening idle-window pre-decoding")
     p.add_argument("--world_model_path", type=str, default=None, help="v12: Custom JSON store path for Symbolic World Model rules")
     p.add_argument("--auto_promote_rules", action="store_true", help="v12: Immediately promote single-episode LLM-compiled rules to active")
     p.add_argument("--voice", type=str, default="af_heart", help="Kokoro-82M English voice ID (e.g. af_heart, am_echo, am_michael, am_fenrir)")
@@ -2364,7 +2485,7 @@ def main() -> None:
 
     if args.list_versions:
         print("Available Gemma 4 E4B Streaming Voice Agent Major Versions:\n")
-        for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"):
+        for tag in ("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"):
             sp = VERSION_SPECS[tag]
             print(f"  --version {tag}  (v{sp.semver} — {sp.codename})")
             print(f"      {sp.summary}\n")

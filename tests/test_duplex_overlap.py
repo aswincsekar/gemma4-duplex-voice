@@ -34,12 +34,13 @@ def _silent_frame() -> np.ndarray:
 
 
 def test_v13_version_registry_and_banner() -> None:
-    spec = resolve_version("latest")
+    spec = resolve_version("v13")
     assert spec.tag == "v13"
     assert spec.semver == "13.0.0"
     assert spec.semantic_overlap_control is True
     assert spec.symbolic_world_model is True
     assert spec.async_escalation is True
+    assert spec.speculative_listening is False
     assert "v13_semantic_overlap" in format_version_banner(spec)
     assert "v13" in VERSION_SPECS
     # v12 remains selectable without overlap control

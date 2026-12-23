@@ -246,13 +246,13 @@ def test_new_background_tools_discoverable_via_tool_search():
 
 
 def test_version_registry_and_adaptive_endpointing():
-    """Verify v1..v13 version flags and v2+ adaptive endpointing behavior."""
+    """Verify v1..v14 version flags and v2+ adaptive endpointing behavior."""
     from gemma4_versions import VERSION_SPECS, resolve_version
 
     assert set(VERSION_SPECS.keys()) == {
-        "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13",
+        "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14",
     }
-    v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13 = (
+    v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14 = (
         resolve_version("v1"),
         resolve_version("v2"),
         resolve_version("v3"),
@@ -266,6 +266,7 @@ def test_version_registry_and_adaptive_endpointing():
         resolve_version("v11"),
         resolve_version("v12"),
         resolve_version("v13"),
+        resolve_version("v14"),
     )
     assert not v1.adaptive_endpointing and not v1.studio_voice_dsp and not v1.multi_agent_orchestrator
     assert v2.adaptive_endpointing and v2.backchannel_ducking and not v2.studio_voice_dsp
@@ -279,9 +280,10 @@ def test_version_registry_and_adaptive_endpointing():
     assert v10.compact_v10_lora_prompt and v10.hard_briefing_logit_guard and bool(v10.default_adapter_path) and not v10.async_escalation
     assert v11.async_escalation and v11.compact_v10_lora_prompt and v11.default_escalation_model == "gemini-3.5-flash-lite" and not v11.symbolic_world_model
     assert v12.symbolic_world_model and v12.async_escalation and v12.default_escalation_model == "gemini-3.5-flash-lite" and not v12.semantic_overlap_control
-    assert v13.semantic_overlap_control and v13.symbolic_world_model and v13.async_escalation
-    assert resolve_version("latest").tag == "v13"
-    assert v13.min_endpoint_ms <= v2.min_endpoint_ms < v1.default_endpoint_ms
+    assert v13.semantic_overlap_control and v13.symbolic_world_model and v13.async_escalation and not v13.speculative_listening
+    assert v14.speculative_listening and v14.semantic_overlap_control and v14.symbolic_world_model and v14.async_escalation
+    assert resolve_version("latest").tag == "v14"
+    assert v14.min_endpoint_ms <= v2.min_endpoint_ms < v1.default_endpoint_ms
 
 
 def test_phase_stitching_and_broadcast_mastering_dsp():
