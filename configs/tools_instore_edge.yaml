@@ -1,0 +1,125 @@
+# In-Store Edge / Screen-Only App-Control Profile (Zero TTS Needed!)
+# Demonstrates how the exact same v10 engine & config system serves in-store kiosk / tablet app control.
+
+profile: instore_edge_screen
+default_tts: false
+persona_hint: "You are an in-store voice-to-app assistant. Output crisp 1-sentence on-screen text and execute app-control actions cleanly."
+
+enabled_builtin_packs:
+  - time_and_math
+  - escalation
+  - world_model
+
+disabled_tools:
+  - run_bash
+  - read_file
+  - search_files
+  - grep_code
+  - system_status
+
+fast_path_tools:
+  - search_catalog
+  - check_store_inventory
+  - navigate_screen
+  - escalate
+  - escalate_human
+
+http_tools:
+  - name: search_catalog
+    category: retail
+    description: Search in-store product catalog by query, category, or price range.
+    tags: [product, catalog, search, item, price, shoes, shirt, buy]
+    url: "${POS_API_BASE_URL:-http://127.0.0.1:8080}/api/catalog/search"
+    method: GET
+    query_params:
+      q: "{query}"
+      category: "{category}"
+    timeout_s: 2.0
+    retries: 0
+    cache_ttl_s: 60
+    parameters:
+      type: object
+      properties:
+        query:
+          type: string
+        category:
+          type: string
+      required: [query]
+    example_params:
+      query: running shoes size 9
+    fallback_message: "Product catalog is offline right now."
+
+  - name: check_store_inventory
+    category: retail
+    description: Check live aisle location and stock count for a SKU in this store.
+    tags: [stock, inventory, aisle, available, size, sku]
+    url: "${POS_API_BASE_URL:-http://127.0.0.1:8080}/api/inventory/{sku}"
+    method: GET
+    timeout_s: 2.0
+    retries: 0
+    cache_ttl_s: 15
+    parameters:
+      type: object
+      properties:
+        sku:
+          type: string
+      required: [sku]
+    example_params:
+      sku: SKU-9921
+    response_fields:
+      sku: sku
+      in_stock: quantity
+      aisle: aisle
+    fallback_message: "Inventory lookup is unavailable right now."
+
+  - name: navigate_screen
+    category: app_control
+    description: Navigate the on-screen app UI to a target screen or filter view.
+    tags: [screen, open, navigate, show, cart, checkout, map, home]
+    url: "${POS_API_BASE_URL:-http://127.0.0.1:8080}/api/ui/navigate"
+    method: POST
+    timeout_s: 1.5
+    retries: 0
+    mode: silent_ack
+    priority: urgent
+    parameters:
+      type: object
+      properties:
+        screen:
+          type: string
+          description: Target screen name (home, cart, checkout, map, offers)
+        filter:
+          type: string
+      required: [screen]
+    example_params:
+      screen: checkout
+    fallback_message: "Couldn't switch the screen right now."
+
+escalation:
+  enabled: true
+  llm:
+    enabled: true
+    provider: gemini
+    model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"
+    thinking_level: low
+    google_search: false
+    fallback_local: true
+  human:
+    enabled: true
+    webhook_url: "${ESCALATION_WEBHOOK_URL:-}"
+    default_queue: store_manager
+  auto_trigger:
+    enabled: true
+    on_uncertainty: true
+    on_empty_tool_result: false
+    on_complex_query: true
+    on_human_request: true
+
+world_model:
+  enabled: true
+  max_prompt_rules: 4
+  max_prompt_chars: 520
+  auto_compress_escalations: true
+  auto_promote_human_rules: true
+  corroboration_threshold: 2
+  compiler_model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"

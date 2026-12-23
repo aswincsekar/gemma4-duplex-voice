@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemma 4 E4B v10 — Cloud Run Full-Duplex Voice</title>
+  <style>
+    :root { --bg: #0b0f17; --card: #131a26; --accent: #38bdf8; --ok: #34d399; --text: #e2e8f0; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; justify-content: center; padding: 24px; }
+    .app { width: 100%; max-width: 720px; background: var(--card); border-radius: 16px; padding: 24px; border: 1px solid #1e293b; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+    button { background: var(--accent); color: #04131c; border: none; padding: 10px 18px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+    button.stop { background: #f87171; color: #1f0505; }
+    button.sec { background: #1e293b; color: var(--text); }
+    select, input[type="text"] { background: #0f172a; color: var(--text); border: 1px solid #334155; padding: 9px 12px; border-radius: 10px; }
+    .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1e293b; color: var(--ok); }
+    .log { background: #090d14; border: 1px solid #1e293b; border-radius: 12px; padding: 14px; height: 340px; overflow-y: auto; font-size: 14px; line-height: 1.5; }
+    .msg { margin-bottom: 10px; }
+    .msg.tool { color: #fbbf24; font-family: monospace; font-size: 12px; }
+    .msg.asst { color: #e2e8f0; }
+    .msg.user { color: #38bdf8; }
+    .msg.sys { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>Gemma 4 E4B v10 — Cloud Run Serverless L4</h1>
+    <div class="sub">Full-duplex WebSocket voice + declarative YAML tools (browser hardware AEC enabled)</div>
+
+    <div class="row">
+      <button id="btnConn">Connect &amp; Start Mic</button>
+      <button id="btnBarge" class="sec">Barge-In / Stop</button>
+      <select id="selLang">
+        <option value="auto">Lang: Auto (EN/TA/HI)</option>
+        <option value="en">English</option>
+        <option value="ta">Tamil</option>
+        <option value="hi">Hindi</option>
+      </select>
+      <label style="font-size:13px;color:var(--muted)"><input type="checkbox" id="chkTts" checked /> Voice TTS</label>
+      <span id="status" class="pill">Disconnected</span>
+    </div>
+
+    <div class="row">
+      <input id="txtIn" type="text" placeholder="Or type a message / test tool call..." style="flex:1" />
+      <button id="btnSend" class="sec">Send</button>
+    </div>
+
+    <div id="log" class="log"></div>
+  </div>
+
+  <script>
+    const logEl = document.getElementById("log");
+    const statusEl = document.getElementById("status");
+    const btnConn = document.getElementById("btnConn");
+    const btnBarge = document.getElementById("btnBarge");
+    const selLang = document.getElementById("selLang");
+    const chkTts = document.getElementById("chkTts");
+    const txtIn = document.getElementById("txtIn");
+    const btnSend = document.getElementById("btnSend");
+
+    let ws = null, audioCtx = null, mediaStream = null, processor = null;
+    let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
+
+    function addLog(cls, text) {
+      const d = document.createElement("div");
+      d.className = "msg " + cls;
+      d.textContent = text;
+      logEl.appendChild(d);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function playPcm24k(arrayBuffer) {
+      if (!audioCtx) return;
+      const pcm = new Float32Array(arrayBuffer);
+      const buf = audioCtx.createBuffer(1, pcm.length, 24000);
+      buf.copyToChannel(pcm, 0);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+      if (playQueueTime < now) playQueueTime = now + 0.02;
+      src.start(playQueueTime);
+      playQueueTime += buf.duration;
+    }
+
+    function downsampleTo16k(float32, srcRate) {
+      if (srcRate === 16000) return float32;
+      const ratio = srcRate / 16000;
+      const outLen = Math.max(1, Math.round(float32.length / ratio));
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) out[i] = float32[Math.min(float32.length - 1, Math.floor(i * ratio))];
+      return out;
+    }
+
+    async function start() {
+      if (ws) { ws.close(); return; }
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws/voice`);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = async () => {
+        statusEl.textContent = "Connected";
+        btnConn.textContent = "Disconnect";
+        btnConn.className = "stop";
+        ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked }));
+
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+        });
+        const src = audioCtx.createMediaStreamSource(mediaStream);
+        processor = audioCtx.createScriptProcessor(2048, 1, 1);
+        src.connect(processor);
+        processor.connect(audioCtx.destination);
+
+        processor.onaudioprocess = (e) => {
+          if (!ws || ws.readyState !== 1) return;
+          const inp = e.inputBuffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < inp.length; i++) sum += inp[i] * inp[i];
+          const rms = Math.sqrt(sum / inp.length);
+          const isVoice = rms > 0.018;
+          if (isVoice) {
+            if (!speaking && audioCtx.currentTime < playQueueTime) {
+              playQueueTime = 0;
+              ws.send(JSON.stringify({ type: "barge_in" }));
+            }
+            speaking = true;
+            speechFrames++;
+            silenceFrames = 0;
+            const pcm16 = downsampleTo16k(inp, audioCtx.sampleRate);
+            ws.send(pcm16.buffer);
+          } else if (speaking) {
+            silenceFrames++;
+            const pcm16 = downsampleTo16k(inp, audioCtx.sampleRate);
+            ws.send(pcm16.buffer);
+            if (silenceFrames >= 12) {
+              speaking = false;
+              if (speechFrames >= 4) ws.send(JSON.stringify({ type: "audio_end" }));
+              speechFrames = 0;
+              silenceFrames = 0;
+            }
+          }
+        };
+      };
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          playPcm24k(ev.data);
+          return;
+        }
+        const m = JSON.parse(ev.data);
+        if (m.type === "ready") addLog("sys", `Session ${m.session_id} ready | profile=${m.profile} | tools=${m.tools.join(", ")}`);
+        else if (m.type === "tool_dispatch") addLog("tool", `[Tool] Dispatched: ${m.tools.join(", ")}`);
+        else if (m.type === "tool_result") addLog("tool", `[Tool Result] ${m.tool}: ${JSON.stringify(m.payload).slice(0, 140)}`);
+        else if (m.type === "assistant_clause") addLog("asst", `Assistant: ${m.text}`);
+        else if (m.type === "error") addLog("sys", `Error: ${m.message}`);
+      };
+
+      ws.onclose = () => {
+        ws = null;
+        statusEl.textContent = "Disconnected";
+        btnConn.textContent = "Connect & Start Mic";
+        btnConn.className = "";
+        if (processor) processor.disconnect();
+        if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+      };
+    }
+
+    btnConn.onclick = start;
+    btnBarge.onclick = () => { playQueueTime = 0; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "barge_in" })); };
+    selLang.onchange = chkTts.onchange = () => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked }));
+    };
+    btnSend.onclick = () => {
+      const t = txtIn.value.trim();
+      if (t && ws && ws.readyState === 1) {
+        addLog("user", "You: " + t);
+        ws.send(JSON.stringify({ type: "text", text: t }));
+        txtIn.value = "";
+      }
+    };
+    txtIn.onkeydown = (e) => { if (e.key === "Enter") btnSend.click(); };
+  </script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+# Logistics / Freight Dispatch Voice Agent Tool Configuration Profile
+# Demonstrates enterprise webhook tools + confirm_before_run safety gate on mutating actions.
+
+profile: freight_dispatch
+default_tts: true
+persona_hint: "You are a crisp, friendly freight dispatch voice assistant helping drivers find and book loads hands-free."
+
+enabled_builtin_packs:
+  - freight
+  - weather
+  - time_and_math
+  - timers_and_notes
+  - voice_control
+  - escalation
+  - world_model
+
+disabled_tools:
+  - run_bash
+  - read_file
+  - search_files
+  - grep_code
+  - system_status
+
+fast_path_tools:
+  - find_loads
+  - estimate_route
+  - book_load
+  - check_weather
+  - get_time
+  - escalate
+  - escalate_human
+
+http_tools:
+  - name: check_order_status
+    category: logistics
+    description: Look up live shipment tracking status and ETA from your TMS API.
+    tags: [order, shipment, tracking, eta, delivery, status, load]
+    url: "${TMS_API_BASE_URL:-https://api.example.com}/v1/shipments/{shipment_id}"
+    method: GET
+    headers:
+      Authorization: "Bearer ${TMS_API_KEY:-}"
+    timeout_s: 4.0
+    retries: 1
+    cache_ttl_s: 30
+    parameters:
+      type: object
+      properties:
+        shipment_id:
+          type: string
+          description: Shipment or load ID (e.g. LD-4821)
+      required: [shipment_id]
+    example_params:
+      shipment_id: LD-4821
+    response_fields:
+      shipment_id: id
+      status: status
+      eta: eta_human
+      current_city: last_location.city
+    fallback_message: "I couldn't reach the shipment tracker right now."
+
+escalation:
+  enabled: true
+  llm:
+    enabled: true
+    provider: gemini
+    model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"
+    thinking_level: minimal
+    google_search: true
+    fallback_local: true
+  human:
+    enabled: true
+    webhook_url: "${ESCALATION_WEBHOOK_URL:-}"
+    default_queue: dispatch_supervisor
+    callback_base_url: "${ESCALATION_CALLBACK_BASE_URL:-}"
+  auto_trigger:
+    enabled: true
+    on_uncertainty: true
+    on_empty_tool_result: true
+    on_complex_query: true
+    on_human_request: true
+
+world_model:
+  enabled: true
+  max_prompt_rules: 4
+  max_prompt_chars: 520
+  auto_compress_escalations: true
+  auto_promote_human_rules: true
+  corroboration_threshold: 2
+  compiler_model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"

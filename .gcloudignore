@@ -1,0 +1,22 @@
+# Slim Cloud Build upload context (~135 MB: cloud server + agents + configs + v10 PEFT LoRA only!)
+*
+!agents/
+!agents/**
+!cloud/
+!cloud/**
+!configs/
+!configs/**
+!data/
+!data/__init__.py
+!data/build_gemma4_dialogue_dataset.py
+!dialogue_v9.py
+!gemma4_versions.py
+!voice_dsp_engine.py
+!indic_maya2_tts.py
+!indic_svara_tts.py
+!artifacts/
+!artifacts/gemma4_v10_l4_peft/
+!artifacts/gemma4_v10_l4_peft/**
+**/__pycache__/
+**/*.pyc
+**/.DS_Store

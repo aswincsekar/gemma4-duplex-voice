@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Secrets & local runtime state
+.env
+.env.*
+!.env.example
+artifacts/
+
+# macOS
+.DS_Store
+
+# Audio / weights
+*.wav
+*.flac
+*.mp3
+*.npz
+*.npy
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.gguf
+*.sqlite

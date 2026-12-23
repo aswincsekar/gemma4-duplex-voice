@@ -1,0 +1,942 @@
+"""GCP Cloud Run Serverless L4 Full-Duplex Voice Agent Server (`cloud/server.py`).
+
+FastAPI + WebSocket bidirectional streaming server hosting Gemma 4 E4B v10 + Cloud TTS +
+Declarative Hot-Reloadable Tool Configurations:
+  - `GET  /`                -> Built-in browser full-duplex mic client (`cloud/web_client.html`)
+  - `GET  /healthz`         -> Liveness probe
+  - `GET  /readyz`          -> Startup/readiness probe (ready once GPU model + TTS loaded)
+  - `GET  /v1/tools`        -> Inspect active tool profile & registered tool catalog
+  - `POST /v1/reload-tools` -> Hot-reload YAML/JSON tool configuration without restarting GPU
+  - `WS   /ws/voice`        -> Full-duplex voice/text WebSocket (16 kHz PCM in -> 24 kHz PCM + JSON out)
+
+Environment variables:
+  MODEL_ID          default `google/gemma-4-E4B-it` (or `/models/gemma4_v10_merged_bf16`)
+  ADAPTER_PATH      default `artifacts/gemma4_v10_l4_peft` (ignored if merged model used)
+  LORA_SCALE        default `1.1`
+  LOAD_IN_4BIT      default `1` (NF4 ~6.5 GB VRAM -> high concurrency on 24 GB L4)
+  TTS_BACKEND       default `maya2` (`maya2` | `kokoro` | `none` | `mock`)
+  TOOLS_CONFIG      default `configs/tools_default.yaml`
+  VOICE_ENGINE_MOCK default `0` (set `1` for zero-GPU CI & local API smoke testing)
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+import uuid
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse
+import numpy as np
+
+from agents.async_escalation import (
+    AsyncEscalationManager,
+    EscalationConfig,
+    register_escalation_tools,
+)
+from agents.symbolic_world_model import (
+    SessionWorldState,
+    SymbolicWorldModel,
+    register_world_model_tools,
+)
+from agents.background_worker import (
+    ToolAwareClauseParser,
+    build_default_task_manager,
+)
+from agents.bg_orchestrator import (
+    BackgroundAgentOrchestrator,
+    ProactiveDeliveryQueue,
+    register_v3_v4_tools,
+)
+from agents.real_tools import prewarm_web_search_connections
+from agents.tool_config import (
+    ToolConfigBundle,
+    apply_tool_config_to_manager,
+    load_tool_config,
+    render_fast_path_prompt_section,
+)
+from cloud.gemma4_cuda_engine import (
+    Gemma4CudaVoiceEngine,
+    MockGemma4CudaEngine,
+)
+from cloud.tts_cuda_router import CloudTTSRouter
+from dialogue_v9 import (
+    DialogueVarietyTracker,
+    build_v10_compact_prompt,
+    format_tool_payload_for_voice_llm,
+)
+from voice_dsp_engine import detect_script_lang
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WEB_CLIENT_HTML = Path(__file__).resolve().parent / "web_client.html"
+
+
+class CloudRuntimeState:
+    """Process-wide shared GPU models + hot-reloadable tool configuration."""
+
+    def __init__(self) -> None:
+        self.ready: bool = False
+        self.load_stage: str = "init"
+        self.load_error: Optional[str] = None
+        self.gpu_lock = threading.RLock()
+        self.engine: Any = None
+        self.tts: Any = None
+        self.tool_bundle: ToolConfigBundle = ToolConfigBundle()
+        self.world_model: Optional[SymbolicWorldModel] = None
+        self.tools_summary: Dict[str, Any] = {}
+        self.active_sessions: int = 0
+        self.started_at: float = time.time()
+        self._esc_lock = threading.Lock()
+        self.session_escalations: Dict[str, Tuple[AsyncEscalationManager, Callable[[str, str, Dict[str, Any]], None]]] = {}
+        self.session_wm_listeners: Dict[str, Callable[[str, Dict[str, Any]], None]] = {}
+
+    def _broadcast_wm_event(self, kind: str, payload: Dict[str, Any]) -> None:
+        with self._esc_lock:
+            listeners = list(self.session_wm_listeners.values())
+        for fn in listeners:
+            try:
+                fn(kind, payload)
+            except Exception:
+                pass
+
+    def _init_world_model(self, bundle: ToolConfigBundle) -> Optional[SymbolicWorldModel]:
+        if not bundle.world_model.enabled:
+            return None
+        store_override: Optional[Path] = None
+        if os.environ.get("VOICE_ENGINE_MOCK", "0") == "1" and not bundle.world_model.store_path:
+            import tempfile
+
+            store_override = Path(tempfile.gettempdir()) / f"swm_mock_{bundle.profile}_{os.getpid()}.json"
+        return SymbolicWorldModel(
+            profile=bundle.profile,
+            config=bundle.world_model,
+            store_path=store_override,
+            on_event=self._broadcast_wm_event,
+        )
+
+    def load_all(self) -> None:
+        try:
+            self.load_stage = "loading_tool_config"
+            prewarm_web_search_connections(blocking=False)
+            tools_cfg_path = os.environ.get("TOOLS_CONFIG", str(REPO_ROOT / "configs" / "tools_default.yaml"))
+            if Path(tools_cfg_path).exists():
+                self.tool_bundle = load_tool_config(tools_cfg_path)
+            else:
+                self.tool_bundle = ToolConfigBundle()
+
+            use_mock = os.environ.get("VOICE_ENGINE_MOCK", "0") == "1"
+            if use_mock:
+                self.load_stage = "loading_mock"
+                self.engine = MockGemma4CudaEngine()
+                self.tts = CloudTTSRouter(backend="mock", gpu_lock=self.gpu_lock)
+            else:
+                model_id = os.environ.get("MODEL_ID", "google/gemma-4-E4B-it")
+                from gemma4_versions import resolve_lora_adapter
+
+                req_adapter = os.environ.get("ADAPTER_PATH")
+                adapter_path = (
+                    resolve_lora_adapter(
+                        req_adapter,
+                        default_local=str(REPO_ROOT / "artifacts" / "gemma4_v10_l4_peft"),
+                        subdir="peft",
+                    )
+                    or ""
+                )
+                lora_scale = float(os.environ.get("LORA_SCALE", "1.1"))
+                load_in_4bit = os.environ.get("LOAD_IN_4BIT", "1") == "1"
+                tts_backend = os.environ.get("TTS_BACKEND", "maya2" if self.tool_bundle.default_tts else "none")
+                self.load_stage = f"loading_gemma4:{model_id}"
+                self.engine = Gemma4CudaVoiceEngine(
+                    model_id=model_id,
+                    adapter_path=adapter_path or None,
+                    lora_scale=lora_scale,
+                    load_in_4bit=load_in_4bit,
+                    gpu_lock=self.gpu_lock,
+                    stage_cb=lambda s: setattr(self, "load_stage", s),
+                )
+                self.load_stage = f"loading_tts:{tts_backend}"
+                self.tts = CloudTTSRouter(backend=tts_backend, gpu_lock=self.gpu_lock)
+
+            # Build a preview summary of active tools & initialize profile Symbolic World Model
+            self.load_stage = "building_tools"
+            self.world_model = self._init_world_model(self.tool_bundle)
+            tmp_mgr, tmp_info, _ = self.build_session_tools(
+                bundle=self.tool_bundle,
+                on_result=lambda *_: None,
+                world_model=self.world_model,
+            )
+            self.tools_summary = tmp_info
+            self.load_stage = "ready"
+            self.ready = True
+            wm_active = self.world_model.summary()["active_count"] if self.world_model is not None else 0
+            print(
+                f"[CloudServer] Ready | profile={self.tool_bundle.profile} | "
+                f"tools={len(tmp_info['active_tools'])} | swm_active_rules={wm_active} | tts={self.tts.backend}",
+                flush=True,
+            )
+        except BaseException as exc:
+            import traceback
+
+            self.load_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1200:]}"
+            self.load_stage = "error"
+            print(f"[CloudServer] FATAL load error: {self.load_error}", flush=True)
+
+    def build_session_tools(
+        self,
+        *,
+        bundle: ToolConfigBundle,
+        on_result: Any,
+        escalation_mgr: Optional[AsyncEscalationManager] = None,
+        world_model: Optional[SymbolicWorldModel] = None,
+        session_state: Optional[SessionWorldState] = None,
+    ) -> Tuple[Any, Dict[str, Any], str]:
+        dq = ProactiveDeliveryQueue(normal_idle_s=0.0, urgent_idle_s=0.0)
+        orch = BackgroundAgentOrchestrator(dq)
+        mgr = build_default_task_manager(on_result=on_result)
+        register_v3_v4_tools(mgr, orchestrator=orch, enable_v5_pipeline=True)
+        if escalation_mgr is not None:
+            register_escalation_tools(mgr, escalation_mgr, orchestrator=orch)
+        elif bundle.escalation.enabled:
+            register_escalation_tools(mgr, AsyncEscalationManager(bundle.escalation, session_id="preview"), orchestrator=orch)
+        if world_model is not None:
+            register_world_model_tools(mgr, world_model, session_state=session_state)
+        info = apply_tool_config_to_manager(mgr, bundle)
+        fast_sec = render_fast_path_prompt_section(mgr, bundle)
+        return mgr, info, fast_sec
+
+    def reload_tools(self, config_path: Optional[str] = None) -> Dict[str, Any]:
+        target = config_path or self.tool_bundle.source_path or str(REPO_ROOT / "configs" / "tools_default.yaml")
+        p = Path(target)
+        if not p.is_absolute():
+            p = REPO_ROOT / p
+        if not p.exists():
+            raise FileNotFoundError(f"Tool config not found: {p}")
+        new_bundle = load_tool_config(p)
+        new_wm = self._init_world_model(new_bundle)
+        _, info, _ = self.build_session_tools(bundle=new_bundle, on_result=lambda *_: None, world_model=new_wm)
+        self.tool_bundle = new_bundle
+        self.world_model = new_wm
+        self.tools_summary = info
+        return info
+
+
+STATE = CloudRuntimeState()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if os.environ.get("VOICE_ENGINE_MOCK", "0") == "1":
+        STATE.load_all()
+    else:
+        # Bind port 8080 immediately for Cloud Run startup probe while GPU weights load cleanly in background
+        threading.Thread(target=STATE.load_all, daemon=True).start()
+    yield
+
+
+app = FastAPI(
+    title="Gemma 4 E4B v12 Cloud Run Full-Duplex Voice Agent (Async Escalation + Symbolic World Model)",
+    version="12.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> HTMLResponse:
+    if WEB_CLIENT_HTML.exists():
+        return HTMLResponse(WEB_CLIENT_HTML.read_text(encoding="utf-8"))
+    return HTMLResponse("<h3>Gemma 4 E4B v10 Cloud Voice Agent</h3><p>Connect via WebSocket at /ws/voice</p>")
+
+
+def _runtime_diag() -> Dict[str, Any]:
+    diag: Dict[str, Any] = {}
+    hf_dir = Path(os.environ.get("HF_HOME", "/models/hf_cache"))
+    if hf_dir.exists():
+        total_b = 0
+        try:
+            for p in hf_dir.rglob("*"):
+                if p.is_file() and not p.is_symlink():
+                    total_b += p.stat().st_size
+        except Exception:
+            pass
+        diag["hf_cache_gb"] = round(total_b / 1e9, 3)
+    try:
+        import torch
+
+        diag["cuda"] = bool(torch.cuda.is_available())
+        if torch.cuda.is_available():
+            diag["gpu"] = torch.cuda.get_device_name(0)
+            diag["vram_gb"] = round(torch.cuda.memory_allocated() / 1e9, 2)
+    except Exception:
+        pass
+    return diag
+
+
+@app.get("/health")
+@app.get("/healthz")
+async def healthz() -> JSONResponse:
+    return JSONResponse(
+        {
+            "status": "ok",
+            "ready": STATE.ready,
+            "stage": STATE.load_stage,
+            "error": STATE.load_error,
+            "uptime_s": round(time.time() - STATE.started_at, 1),
+            "diag": _runtime_diag(),
+        }
+    )
+
+
+@app.get("/readyz")
+async def readyz() -> JSONResponse:
+    if STATE.load_error:
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "stage": STATE.load_stage, "error": STATE.load_error, "diag": _runtime_diag()},
+        )
+    if not STATE.ready:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "warming",
+                "stage": STATE.load_stage,
+                "uptime_s": round(time.time() - STATE.started_at, 1),
+                "diag": _runtime_diag(),
+            },
+        )
+    return JSONResponse(
+        {
+            "status": "ready",
+            "version": "12.0.0",
+            "profile": STATE.tool_bundle.profile,
+            "tts_backend": getattr(STATE.tts, "backend", "none"),
+            "active_sessions": STATE.active_sessions,
+            "tool_count": len(STATE.tools_summary.get("active_tools") or []),
+            "world_model_active_rules": STATE.world_model.summary()["active_count"] if STATE.world_model is not None else 0,
+        }
+    )
+
+
+@app.get("/v1/tools")
+async def list_tools() -> JSONResponse:
+    return JSONResponse(
+        {
+            "profile": STATE.tool_bundle.profile,
+            "default_tts": STATE.tool_bundle.default_tts,
+            "fast_path_tools": STATE.tool_bundle.fast_path_tools,
+            "summary": STATE.tools_summary,
+        }
+    )
+
+
+@app.post("/v1/reload-tools")
+async def reload_tools(body: Optional[Dict[str, Any]] = None) -> JSONResponse:
+    cfg_path = (body or {}).get("config_path")
+    try:
+        info = STATE.reload_tools(cfg_path)
+        return JSONResponse({"reloaded": True, "summary": info})
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/v1/escalations")
+async def list_escalations() -> JSONResponse:
+    tickets: List[Dict[str, Any]] = []
+    with STATE._esc_lock:
+        for sid, (emgr, _) in STATE.session_escalations.items():
+            tickets.extend(emgr.list_tickets(limit=20))
+    tickets.sort(key=lambda t: float(t.get("created_at", 0.0)), reverse=True)
+    return JSONResponse(
+        {
+            "escalation_enabled": STATE.tool_bundle.escalation.enabled,
+            "llm_model": STATE.tool_bundle.escalation.llm.model,
+            "active_sessions": STATE.active_sessions,
+            "tickets": tickets[:50],
+        }
+    )
+
+
+@app.post("/v1/escalations/{ticket_id}/resolve")
+async def resolve_escalation(ticket_id: str, body: Dict[str, Any]) -> JSONResponse:
+    """Live human-in-the-loop callback: injects a human specialist's reply onto the active voice call!"""
+    reply_text = str((body or {}).get("reply") or (body or {}).get("message") or "").strip()
+    agent_name = str((body or {}).get("agent_name") or (body or {}).get("from") or "Support Specialist").strip()
+    if not reply_text:
+        raise HTTPException(status_code=400, detail="Missing 'reply' text")
+
+    with STATE._esc_lock:
+        items = list(STATE.session_escalations.items())
+
+    for sid, (emgr, push_result) in items:
+        if emgr.get_ticket(ticket_id) is not None:
+            resolved = emgr.resolve_human_ticket(ticket_id, reply_text, agent_name=agent_name)
+            if resolved is not None:
+                push_result(
+                    resolved.ticket_id,
+                    "human_escalation_reply",
+                    {
+                        "ticket_id": resolved.ticket_id,
+                        "from_human": agent_name,
+                        "queue": resolved.queue,
+                        "message": resolved.answer,
+                    },
+                )
+                return JSONResponse({"resolved": True, "session_id": sid, "ticket": resolved.to_dict()})
+
+    raise HTTPException(status_code=404, detail=f"Active escalation ticket '{ticket_id}' not found")
+
+
+@app.get("/v1/world-model")
+async def get_world_model() -> JSONResponse:
+    if STATE.world_model is None:
+        return JSONResponse({"enabled": False, "profile": STATE.tool_bundle.profile, "active_rules": [], "candidate_rules": []})
+    return JSONResponse(STATE.world_model.summary())
+
+
+@app.post("/v1/world-model/rules")
+async def add_world_model_rule(body: Dict[str, Any]) -> JSONResponse:
+    if STATE.world_model is None:
+        raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
+    instruction = str((body or {}).get("instruction") or "").strip()
+    if not instruction:
+        raise HTTPException(status_code=400, detail="Missing 'instruction'")
+    rule, op = STATE.world_model.upsert_rule(
+        kind=str(body.get("kind") or "policy"),
+        instruction=instruction,
+        applies_to_tools=list(body.get("applies_to_tools") or []),
+        trigger_patterns=list(body.get("trigger_patterns") or []),
+        action=dict(body.get("action") or {}),
+        source=str(body.get("source") or "user_taught"),
+        status=body.get("status"),
+        confidence=float(body.get("confidence", 0.90)),
+    )
+    return JSONResponse({"op": op, "rule": rule.to_dict()})
+
+
+@app.post("/v1/world-model/rules/{rule_id}/promote")
+async def promote_world_model_rule(rule_id: str) -> JSONResponse:
+    if STATE.world_model is None:
+        raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
+    promoted = STATE.world_model.promote_rule(rule_id)
+    if promoted is None:
+        raise HTTPException(status_code=404, detail=f"Rule '{rule_id}' not found")
+    return JSONResponse({"promoted": True, "rule": promoted.to_dict()})
+
+
+@app.delete("/v1/world-model/rules/{rule_id}")
+async def delete_world_model_rule(rule_id: str, hard: bool = False) -> JSONResponse:
+    if STATE.world_model is None:
+        raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
+    removed = STATE.world_model.demote_or_delete_rule(rule_id, delete=hard)
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"Rule '{rule_id}' not found")
+    return JSONResponse({"deleted": hard, "demoted": not hard, "rule": removed})
+
+
+@app.post("/v1/world-model/compile")
+async def compile_world_model_episode(body: Dict[str, Any]) -> JSONResponse:
+    if STATE.world_model is None:
+        raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
+    use_llm = bool((body or {}).get("use_llm", True))
+    res = STATE.world_model.compile_experience_sync(dict(body or {}), use_llm=use_llm)
+    return JSONResponse(res)
+
+
+def _dispatch_cmds_cloud(
+    cmds: List[Dict[str, Any]],
+    task_mgr: Any,
+    *,
+    world_model: Optional[SymbolicWorldModel] = None,
+    session_state: Optional[SessionWorldState] = None,
+    applied_rules_by_tool: Optional[Dict[str, List[str]]] = None,
+) -> Tuple[List[Tuple[str, Dict[str, Any]]], bool]:
+    instant_meta: List[Tuple[str, Dict[str, Any]]] = []
+    any_async = False
+    avail_tools = list(getattr(task_mgr, "_specs", {}).keys())
+    for cmd in cmds:
+        act = str(cmd.get("action", "")).upper()
+        if act in ("WAIT", "CONTINUE", "STOP"):
+            continue
+        cname = str(cmd.get("name", "")).strip()
+        is_direct_tool = act == "TOOL" and cname not in (
+            "execute",
+            "tool_execute",
+            "tool_search",
+            "get_tools",
+            "get_tool_detail",
+            "cancel",
+        )
+        is_wrapped_exec = act == "TOOL" and cname in ("execute", "tool_execute") and isinstance(cmd.get("args"), dict)
+
+        if (is_direct_tool or is_wrapped_exec) and world_model is not None:
+            if is_direct_tool:
+                t_name = cname
+                t_params = dict(cmd.get("args") or {}) if isinstance(cmd.get("args"), dict) else {}
+                replace_flag = False
+            else:
+                t_name = str(cmd["args"].get("name") or "").strip()
+                t_params = dict(cmd["args"].get("params") or {}) if isinstance(cmd["args"].get("params"), dict) else {}
+                replace_flag = bool(cmd["args"].get("replace_active", False))
+
+            dec = world_model.verify_and_transform_tool_call(
+                t_name,
+                t_params,
+                session_state=session_state,
+                available_tools=avail_tools,
+            )
+            if dec.decision == "block" and dec.block_payload is not None:
+                instant_meta.append((t_name, dec.block_payload))
+                continue
+            if dec.matched_rule_ids and applied_rules_by_tool is not None:
+                applied_rules_by_tool[dec.tool_name] = list(dec.matched_rule_ids)
+            wrapped = {
+                "action": "TOOL",
+                "name": "tool_execute",
+                "args": {"name": dec.tool_name, "params": dec.params, "replace_active": replace_flag},
+            }
+            sync_r, is_async = task_mgr.handle_meta_command(wrapped)
+            if is_async:
+                any_async = True
+            elif sync_r is not None:
+                instant_meta.append((dec.tool_name, sync_r))
+            continue
+
+        if is_direct_tool:
+            wrapped = {
+                "action": "TOOL",
+                "name": "tool_execute",
+                "args": {"name": cname, "params": cmd.get("args", {}), "replace_active": False},
+            }
+            sync_r, is_async = task_mgr.handle_meta_command(wrapped)
+        else:
+            sync_r, is_async = task_mgr.handle_meta_command(cmd)
+        if is_async:
+            any_async = True
+        elif sync_r is not None:
+            instant_meta.append((cname or act, sync_r))
+    return instant_meta, any_async
+
+
+@app.websocket("/ws/voice")
+async def ws_voice(ws: WebSocket) -> None:
+    await ws.accept()
+    if not STATE.ready:
+        await ws.send_json({"type": "error", "message": "Server still initializing"})
+        await ws.close(code=1013)
+        return
+
+    STATE.active_sessions += 1
+    session_id = uuid.uuid4().hex[:10]
+    loop = asyncio.get_running_loop()
+
+    # Per-session isolated config, tools, dialogue variety tracker, symbolic world state, and async tool result queue
+    bundle = STATE.tool_bundle
+    wm: Optional[SymbolicWorldModel] = STATE.world_model
+    session_state: Optional[SessionWorldState] = SessionWorldState(session_id=session_id) if wm is not None else None
+    applied_rules_by_tool: Dict[str, List[str]] = {}
+    session_lang = "auto"
+    tts_enabled = bool(bundle.default_tts and getattr(STATE.tts, "backend", "none") != "none")
+    result_q: asyncio.Queue[Tuple[str, str, Dict[str, Any]]] = asyncio.Queue()
+
+    def _on_tool_done(tid: str, name: str, payload: Dict[str, Any]) -> None:
+        if wm is not None:
+            wm.observe_tool_result(
+                name,
+                payload,
+                session_state=session_state,
+                applied_rule_ids=applied_rules_by_tool.pop(name, ()),
+            )
+        if esc_mgr is not None and isinstance(payload, dict):
+            auto_id = esc_mgr.maybe_auto_escalate(
+                failed_tool_result=(name, payload),
+                language=session_lang,
+                on_async_result=lambda etid, ename, epay: loop.call_soon_threadsafe(
+                    result_q.put_nowait, (etid, ename, epay)
+                ),
+            )
+            if auto_id:
+                return
+        loop.call_soon_threadsafe(result_q.put_nowait, (tid, name, payload))
+
+    def _on_esc_event(ev_kind: str, ev_payload: Dict[str, Any]) -> None:
+        async def _send() -> None:
+            try:
+                await ws.send_json({"type": ev_kind, "escalation": ev_payload})
+            except Exception:
+                pass
+
+        loop.call_soon_threadsafe(lambda: asyncio.create_task(_send()))
+
+    def _on_wm_event(ev_kind: str, ev_payload: Dict[str, Any]) -> None:
+        async def _send() -> None:
+            try:
+                await ws.send_json({"type": ev_kind, "world_model": ev_payload})
+            except Exception:
+                pass
+
+        loop.call_soon_threadsafe(lambda: asyncio.create_task(_send()))
+
+    with STATE._esc_lock:
+        STATE.session_wm_listeners[session_id] = _on_wm_event
+
+    esc_mgr: Optional[AsyncEscalationManager] = (
+        AsyncEscalationManager(
+            bundle.escalation,
+            on_event=_on_esc_event,
+            on_experience=wm.compile_experience_async if wm is not None else None,
+            session_id=session_id,
+        )
+        if bundle.escalation.enabled
+        else None
+    )
+    if esc_mgr is not None:
+        with STATE._esc_lock:
+            STATE.session_escalations[session_id] = (
+                esc_mgr,
+                lambda tid, name, pay: loop.call_soon_threadsafe(result_q.put_nowait, (tid, name, pay)),
+            )
+
+    task_mgr, t_info, fast_sec = STATE.build_session_tools(
+        bundle=bundle,
+        on_result=_on_tool_done,
+        escalation_mgr=esc_mgr,
+        world_model=wm,
+        session_state=session_state,
+    )
+    wm_sec = wm.render_prompt_context(session_state=session_state) if wm is not None else ""
+    sys_prompt = build_v10_compact_prompt(
+        lang=session_lang,
+        custom_tools_section=fast_sec,
+        persona_hint=bundle.persona_hint,
+        enable_escalation=bundle.escalation.enabled,
+        world_model_section=wm_sec,
+    )
+    session = STATE.engine.create_session(system_prompt=sys_prompt, session_id=session_id)
+    vt = DialogueVarietyTracker()
+    cancel_ev = threading.Event()
+    pcm_chunks: List[np.ndarray] = []
+
+    async def _speak_and_send(text_clause: str, stats_meta: Dict[str, Any]) -> None:
+        await ws.send_json(
+            {
+                "type": "assistant_clause",
+                "text": text_clause,
+                "ttft_ms": stats_meta.get("ttft_ms", 0.0),
+                "tok_s": stats_meta.get("decode_tok_per_sec", 0.0),
+            }
+        )
+        if not tts_enabled or cancel_ev.is_set():
+            return
+        # Run TTS streaming in worker thread so WebSocket stays responsive for instant barge-in!
+        audio_q: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+
+        def _tts_worker() -> None:
+            try:
+                for wav, _ in STATE.tts.synthesize_stream(text_clause, cancel_check=cancel_ev.is_set):
+                    if cancel_ev.is_set():
+                        break
+                    loop.call_soon_threadsafe(audio_q.put_nowait, wav.astype(np.float32).tobytes())
+            finally:
+                loop.call_soon_threadsafe(audio_q.put_nowait, None)
+
+        threading.Thread(target=_tts_worker, daemon=True).start()
+        while True:
+            b = await audio_q.get()
+            if b is None:
+                break
+            if not cancel_ev.is_set():
+                await ws.send_bytes(b)
+
+    async def _run_turn(audio_pcm: Optional[np.ndarray] = None, text_in: Optional[str] = None) -> None:
+        cancel_ev.clear()
+        ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+
+        def _gen_worker() -> None:
+            try:
+                next_meta: Optional[str] = None
+                all_cmds: List[Dict[str, Any]] = []
+                all_spoken: List[str] = []
+                emitted_hold = False
+                last_stats: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
+
+                for hop in range(3):
+                    if cancel_ev.is_set():
+                        break
+                    parser = ToolAwareClauseParser()
+                    hop_meta: List[Tuple[str, Dict[str, Any]]] = []
+                    hop_async = False
+
+                    if hop == 0 and audio_pcm is not None:
+                        gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
+                    else:
+                        msg = next_meta if hop > 0 else str(text_in or "")
+                        gen = session.stream_text_turn(msg, tool_temperature=0.15, cancel_event=cancel_ev)
+
+                    try:
+                        while True:
+                            step = next(gen)
+                            clauses, cmds = parser.feed(step.text_piece)
+                            if cmds:
+                                all_cmds.extend(cmds)
+                                m_res, did_a = _dispatch_cmds_cloud(
+                                    cmds,
+                                    task_mgr,
+                                    world_model=wm,
+                                    session_state=session_state,
+                                    applied_rules_by_tool=applied_rules_by_tool,
+                                )
+                                hop_meta.extend(m_res)
+                                hop_async = hop_async or did_a
+                                loop.call_soon_threadsafe(
+                                    ev_q.put_nowait, ("tool_dispatch", [c.get("name") for c in cmds])
+                                )
+                            for c in clauses:
+                                if hop_async and len(c.split()) <= 6:
+                                    if emitted_hold:
+                                        continue
+                                    emitted_hold = True
+                                    c = vt.vary_hold_cue(c, lang=detect_script_lang(c))
+                                all_spoken.append(c)
+                                loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, last_stats)))
+                    except StopIteration as stop:
+                        last_stats = stop.value or last_stats
+
+                    cl_f, cm_f = parser.flush()
+                    if cm_f:
+                        all_cmds.extend(cm_f)
+                        m_res, did_a = _dispatch_cmds_cloud(
+                            cm_f,
+                            task_mgr,
+                            world_model=wm,
+                            session_state=session_state,
+                            applied_rules_by_tool=applied_rules_by_tool,
+                        )
+                        hop_meta.extend(m_res)
+                        hop_async = hop_async or did_a
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_dispatch", [c.get("name") for c in cm_f]))
+                    for c in cl_f:
+                        if hop_async and len(c.split()) <= 6:
+                            if emitted_hold:
+                                continue
+                            emitted_hold = True
+                            c = vt.vary_hold_cue(c, lang=detect_script_lang(c))
+                        all_spoken.append(c)
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, last_stats)))
+
+                    if hop_meta and not hop_async and not cancel_ev.is_set():
+                        next_meta = "\n".join(f"[TOOL_SEARCH_RESULT tool={n}] {json.dumps(r)}" for n, r in hop_meta)
+                        continue
+                    break
+
+                loop.call_soon_threadsafe(
+                    ev_q.put_nowait,
+                    ("done", {"text": " ".join(all_spoken).strip(), "stats": last_stats, "cmds": len(all_cmds), "raw_cmds": all_cmds}),
+                )
+            except Exception as exc:
+                loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+
+        if esc_mgr is not None and text_in:
+            esc_mgr.record_turn("user", text_in)
+
+        threading.Thread(target=_gen_worker, daemon=True).start()
+        while True:
+            kind, payload = await ev_q.get()
+            if kind == "tool_dispatch":
+                await ws.send_json({"type": "tool_dispatch", "tools": payload})
+            elif kind == "clause":
+                cl_txt, st_meta = payload
+                await _speak_and_send(cl_txt, st_meta)
+            elif kind == "done":
+                if esc_mgr is not None:
+                    if payload["text"]:
+                        esc_mgr.record_turn("assistant", payload["text"])
+                    esc_mgr.maybe_auto_escalate(
+                        user_text=str(text_in or ""),
+                        assistant_spoken=payload["text"],
+                        tool_cmds=payload.get("raw_cmds") or [],
+                        language=session_lang,
+                        on_async_result=lambda etid, ename, epay: loop.call_soon_threadsafe(
+                            result_q.put_nowait, (etid, ename, epay)
+                        ),
+                    )
+                await ws.send_json(
+                    {
+                        "type": "turn_done",
+                        "text": payload["text"],
+                        "ttft_ms": payload["stats"].get("ttft_ms", 0.0),
+                        "tok_s": payload["stats"].get("decode_tok_per_sec", 0.0),
+                    }
+                )
+                break
+            elif kind == "error":
+                await ws.send_json({"type": "error", "message": payload})
+                break
+
+    async def _proactive_result_pump() -> None:
+        """Listen for async tool completions and stream natural briefings back over WebSocket."""
+        try:
+            while True:
+                tid, tname, payload = await result_q.get()
+                notes = [(tid, tname, payload)]
+                # Coalesce parallel tools completing within 80 ms into one natural briefing
+                await asyncio.sleep(0.08)
+                while not result_q.empty():
+                    notes.append(result_q.get_nowait())
+
+                lines = []
+                for n_id, n_name, n_pay in notes:
+                    await ws.send_json({"type": "tool_result", "id": n_id, "tool": n_name, "payload": n_pay})
+                    p_obj = format_tool_payload_for_voice_llm(n_name, n_pay)
+                    lines.append(f"[TOOL_RESULT id={n_id} source={n_name}] {json.dumps(p_obj, ensure_ascii=False)}")
+                res_msg = "\n".join(lines)
+
+                cancel_ev.clear()
+                ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+
+                def _brief_worker() -> None:
+                    try:
+                        parser = ToolAwareClauseParser()
+                        sr: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
+                        gen = session.stream_text_turn(
+                            res_msg,
+                            max_tokens=140,
+                            temperature=0.50,
+                            top_p=0.90,
+                            repetition_penalty=1.06,
+                            forbid_tool_tags=True,  # Hard logit guard -> 0% tool loops!
+                            cancel_event=cancel_ev,
+                        )
+                        try:
+                            while True:
+                                step = next(gen)
+                                cl, _ = parser.feed(step.text_piece)
+                                for c in cl:
+                                    loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
+                        except StopIteration as stop:
+                            sr = stop.value or sr
+                        cl_f, _ = parser.flush()
+                        for c in cl_f:
+                            loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("done", sr))
+                    except Exception as exc:
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+
+                threading.Thread(target=_brief_worker, daemon=True).start()
+                while True:
+                    kind, pl = await ev_q.get()
+                    if kind == "clause":
+                        await _speak_and_send(pl[0], pl[1])
+                    elif kind == "done":
+                        await ws.send_json(
+                            {
+                                "type": "turn_done",
+                                "proactive": True,
+                                "text": pl.get("text", ""),
+                                "ttft_ms": pl.get("ttft_ms", 0.0),
+                                "tok_s": pl.get("decode_tok_per_sec", 0.0),
+                            }
+                        )
+                        break
+                    elif kind == "error":
+                        await ws.send_json({"type": "error", "message": pl})
+                        break
+        except asyncio.CancelledError:
+            return
+
+    pump_task = asyncio.create_task(_proactive_result_pump())
+    await ws.send_json(
+        {
+            "type": "ready",
+            "session_id": session_id,
+            "profile": bundle.profile,
+            "tools": t_info["active_tools"],
+            "tts": tts_enabled,
+        }
+    )
+
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                arr = np.frombuffer(msg["bytes"], dtype=np.float32)
+                if arr.size > 0:
+                    pcm_chunks.append(arr)
+            elif msg.get("text") is not None:
+                data = json.loads(msg["text"])
+                mtype = str(data.get("type", "")).lower()
+                if mtype == "barge_in":
+                    cancel_ev.set()
+                    pcm_chunks.clear()
+                    await ws.send_json({"type": "barge_in_ack"})
+                elif mtype == "audio_end":
+                    if pcm_chunks:
+                        full_pcm = np.concatenate(pcm_chunks)
+                        pcm_chunks.clear()
+                        await _run_turn(audio_pcm=full_pcm)
+                elif mtype == "text":
+                    txt = str(data.get("text", "")).strip()
+                    if txt:
+                        await _run_turn(text_in=txt)
+                elif mtype == "config":
+                    if "tts" in data:
+                        tts_enabled = bool(data["tts"]) and (getattr(STATE.tts, "backend", "none") != "none")
+                    if "lang" in data:
+                        session_lang = str(data["lang"])
+                    if "config_path" in data:
+                        p_cfg = Path(str(data["config_path"]))
+                        if not p_cfg.is_absolute():
+                            p_cfg = REPO_ROOT / p_cfg
+                        if p_cfg.exists():
+                            bundle = load_tool_config(p_cfg)
+                            wm = STATE._init_world_model(bundle)
+                            session_state = SessionWorldState(session_id=session_id) if wm is not None else None
+                            if esc_mgr is not None:
+                                esc_mgr.on_experience = wm.compile_experience_async if wm is not None else None
+                            task_mgr, t_info, fast_sec = STATE.build_session_tools(
+                                bundle=bundle,
+                                on_result=_on_tool_done,
+                                escalation_mgr=esc_mgr,
+                                world_model=wm,
+                                session_state=session_state,
+                            )
+                            if "tts" not in data:
+                                tts_enabled = bool(bundle.default_tts) and (getattr(STATE.tts, "backend", "none") != "none")
+                    wm_sec = wm.render_prompt_context(session_state=session_state) if wm is not None else ""
+                    sys_prompt = build_v10_compact_prompt(
+                        lang=session_lang,
+                        custom_tools_section=fast_sec,
+                        persona_hint=bundle.persona_hint,
+                        enable_escalation=bundle.escalation.enabled,
+                        world_model_section=wm_sec,
+                    )
+                    session.reset(system_prompt=sys_prompt)
+                    await ws.send_json(
+                        {
+                            "type": "config_ack",
+                            "profile": bundle.profile,
+                            "lang": session_lang,
+                            "tts": tts_enabled,
+                            "tools": t_info["active_tools"],
+                        }
+                    )
+                elif mtype == "reset":
+                    pcm_chunks.clear()
+                    session.reset()
+                    await ws.send_json({"type": "reset_ack"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        cancel_ev.set()
+        pump_task.cancel()
+        with STATE._esc_lock:
+            STATE.session_escalations.pop(session_id, None)
+            STATE.session_wm_listeners.pop(session_id, None)
+        STATE.active_sessions = max(0, STATE.active_sessions - 1)

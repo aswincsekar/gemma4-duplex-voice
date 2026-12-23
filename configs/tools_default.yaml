@@ -1,0 +1,123 @@
+# Default Cloud-Safe Production Voice Assistant Tool Configuration
+# Hot-reloadable via POST /v1/reload-tools on Cloud Run, or pass --tools_config configs/tools_default.yaml locally.
+
+profile: cloud_voice_assistant
+default_tts: true
+persona_hint: ""
+
+# Enable safe public/assistant tool packs (workspace bash/files intentionally excluded for Cloud Run multi-tenant safety!)
+enabled_builtin_packs:
+  - world_facts
+  - weather
+  - news
+  - time_and_math
+  - timers_and_notes
+  - memory
+  - research
+  - voice_control
+  - orchestrator
+  - escalation
+  - world_model
+
+# Explicit security denylist (guaranteed disabled even if packs change)
+disabled_tools:
+  - run_bash
+  - read_file
+  - search_files
+  - grep_code
+  - system_status
+
+# Compact fast-path tools rendered directly inline in the v10 system prompt;
+# all remaining enabled tools stay <1 ms discoverable via `tool_search`!
+fast_path_tools:
+  - world_fact
+  - web_search
+  - check_weather
+  - latest_news
+  - get_time
+  - set_reminder
+  - escalate
+  - escalate_human
+
+# Per-tool execution policy
+execution_policy:
+  get_time:
+    mode: fast_sync
+    priority: urgent
+  calculate:
+    mode: fast_sync
+    priority: urgent
+  set_reminder:
+    mode: silent_ack
+    priority: urgent
+  adjust_voice:
+    mode: silent_ack
+    priority: urgent
+
+# Add any custom REST/Webhook enterprise tools below (zero Python code required!)
+http_tools:
+  - name: currency_rate
+    category: finance
+    description: Get live foreign exchange conversion rate between two currencies (e.g. USD to INR).
+    tags: [currency, exchange, forex, usd, inr, eur, rate, convert]
+    url: "https://open.er-api.com/v6/latest/{base}"
+    method: GET
+    timeout_s: 3.5
+    retries: 1
+    cache_ttl_s: 1800
+    parameters:
+      type: object
+      properties:
+        base:
+          type: string
+          description: 3-letter ISO base currency code (e.g. USD, EUR, GBP)
+      required: [base]
+    example_params:
+      base: USD
+    response_fields:
+      base: base_code
+      inr: rates.INR
+      eur: rates.EUR
+      gbp: rates.GBP
+      usd: rates.USD
+    fallback_message: "Live exchange rates aren't responding right now."
+
+# Hybrid Async Escalation (v11): Fast E4B voice brain + async Gemini Helium reasoning & human/ops webhook handoff
+escalation:
+  enabled: true
+  llm:
+    enabled: true
+    provider: gemini
+    model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"  # Fastest (~1.4s), lowest-cost Interactions API model
+    api_key_env: GEMINI_API_KEY
+    thinking_level: minimal
+    google_search: true
+    timeout_s: 25.0
+    max_output_tokens: 2048
+    fallback_local: true
+  human:
+    enabled: true
+    webhook_url: "${ESCALATION_WEBHOOK_URL:-}"
+    default_queue: general_support
+    callback_base_url: "${ESCALATION_CALLBACK_BASE_URL:-}"
+    timeout_s: 6.0
+    retries: 1
+    ticket_log_path: artifacts/escalations/tickets.jsonl
+  auto_trigger:
+    enabled: true
+    on_uncertainty: true
+    on_empty_tool_result: true
+    on_complex_query: true
+    on_human_request: true
+    cooldown_s: 8.0
+
+# Continual Symbolic World Model (v12): explicit domain rules, <1 ms pre-tool verifier, and async experience compiler
+world_model:
+  enabled: true
+  max_prompt_rules: 4
+  max_prompt_chars: 520
+  auto_compress_escalations: true
+  auto_promote_human_rules: true
+  auto_promote_llm_rules: false
+  corroboration_threshold: 2
+  compiler_model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"

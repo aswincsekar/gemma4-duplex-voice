@@ -1,0 +1,80 @@
+# Custom Voice Agent Starter Configuration
+# Copy this file, edit the persona & HTTP tools, and launch:
+#   voice-agent --config configs/my_agent.yaml
+
+profile: my_custom_agent
+default_tts: true
+persona_hint: "You are a concise, friendly voice assistant helping users over a hands-free call."
+
+# Built-in tool packs to enable:
+#   assistant_core, weather, time_and_math, timers_and_notes,
+#   freight, voice_control, escalation, world_model, dev_local
+enabled_builtin_packs:
+  - weather
+  - time_and_math
+  - timers_and_notes
+  - voice_control
+  - escalation
+  - world_model
+
+# Tools exposed directly in the compact fast-path system prompt (keep <= 8 for lowest latency)
+fast_path_tools:
+  - lookup_order
+  - check_weather
+  - get_time
+  - escalate
+
+# Plug in ANY REST API with zero Python code!
+http_tools:
+  - name: lookup_order
+    category: support
+    description: Look up a customer's order status and delivery ETA by order ID.
+    tags: [order, status, delivery, tracking, eta, package]
+    url: "${API_BASE_URL:-https://httpbin.org}/anything/orders/{order_id}"
+    method: GET
+    headers:
+      Authorization: "Bearer ${API_TOKEN:-demo}"
+    timeout_s: 4.0
+    retries: 1
+    cache_ttl_s: 30
+    parameters:
+      type: object
+      properties:
+        order_id:
+          type: string
+          description: Order ID (e.g. ORD-1042)
+      required: [order_id]
+    example_params:
+      order_id: ORD-1042
+    fallback_message: "I couldn't reach the order system right now."
+
+# Optional hybrid async escalation (Gemini 3.5 Flash-Lite + Human handoff)
+escalation:
+  enabled: true
+  llm:
+    enabled: true
+    provider: gemini
+    model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"
+    thinking_level: minimal
+    google_search: true
+    fallback_local: true
+  human:
+    enabled: true
+    webhook_url: "${ESCALATION_WEBHOOK_URL:-}"
+    default_queue: support_desk
+  auto_trigger:
+    enabled: true
+    on_uncertainty: true
+    on_empty_tool_result: true
+    on_complex_query: true
+    on_human_request: true
+
+# Continual Symbolic World Model (v12): compiles escalations into <1ms deterministic rules
+world_model:
+  enabled: true
+  max_prompt_rules: 4
+  max_prompt_chars: 520
+  auto_compress_escalations: true
+  auto_promote_human_rules: true
+  corroboration_threshold: 2
+  compiler_model: "${ESCALATION_MODEL:-gemini-3.5-flash-lite}"
