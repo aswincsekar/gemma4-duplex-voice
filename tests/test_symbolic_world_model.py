@@ -398,7 +398,7 @@ def test_voice_tools_and_cloud_run_world_model_endpoints(monkeypatch: pytest.Mon
         STATE.world_model.save()
 
         rd = client.get("/readyz").json()
-        assert rd["status"] == "ready" and rd["version"] == "12.0.0"
+        assert rd["status"] == "ready" and rd["version"] == "14.0.0"
         assert rd["world_model_active_rules"] >= 2
 
         g0 = client.get("/v1/world-model").json()

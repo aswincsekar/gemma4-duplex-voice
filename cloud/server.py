@@ -22,7 +22,9 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
+import hmac
 import json
 import os
 from pathlib import Path
@@ -32,7 +34,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 import numpy as np
 
@@ -241,10 +243,23 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Gemma 4 E4B v12 Cloud Run Full-Duplex Voice Agent (Async Escalation + Symbolic World Model)",
-    version="12.0.0",
+    title="Gemma 4 E4B v14 Full-Duplex Voice Agent Server (Speculative Listening + SWM + Realtime WS)",
+    version="14.0.0",
     lifespan=lifespan,
 )
+
+
+def _require_api_key(request: Request) -> None:
+    """Optional Bearer / X-API-Key protection when `VOICE_AGENT_API_KEY` is set."""
+    expected = (os.environ.get("VOICE_AGENT_API_KEY") or "").strip()
+    if not expected:
+        return
+    auth = (request.headers.get("authorization") or "").strip()
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        token = (request.headers.get("x-api-key") or "").strip()
+    if not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -313,7 +328,7 @@ async def readyz() -> JSONResponse:
     return JSONResponse(
         {
             "status": "ready",
-            "version": "12.0.0",
+            "version": "14.0.0",
             "profile": STATE.tool_bundle.profile,
             "tts_backend": getattr(STATE.tts, "backend", "none"),
             "active_sessions": STATE.active_sessions,
@@ -335,7 +350,7 @@ async def list_tools() -> JSONResponse:
     )
 
 
-@app.post("/v1/reload-tools")
+@app.post("/v1/reload-tools", dependencies=[Depends(_require_api_key)])
 async def reload_tools(body: Optional[Dict[str, Any]] = None) -> JSONResponse:
     cfg_path = (body or {}).get("config_path")
     try:
@@ -362,7 +377,7 @@ async def list_escalations() -> JSONResponse:
     )
 
 
-@app.post("/v1/escalations/{ticket_id}/resolve")
+@app.post("/v1/escalations/{ticket_id}/resolve", dependencies=[Depends(_require_api_key)])
 async def resolve_escalation(ticket_id: str, body: Dict[str, Any]) -> JSONResponse:
     """Live human-in-the-loop callback: injects a human specialist's reply onto the active voice call!"""
     reply_text = str((body or {}).get("reply") or (body or {}).get("message") or "").strip()
@@ -399,7 +414,7 @@ async def get_world_model() -> JSONResponse:
     return JSONResponse(STATE.world_model.summary())
 
 
-@app.post("/v1/world-model/rules")
+@app.post("/v1/world-model/rules", dependencies=[Depends(_require_api_key)])
 async def add_world_model_rule(body: Dict[str, Any]) -> JSONResponse:
     if STATE.world_model is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
@@ -419,7 +434,7 @@ async def add_world_model_rule(body: Dict[str, Any]) -> JSONResponse:
     return JSONResponse({"op": op, "rule": rule.to_dict()})
 
 
-@app.post("/v1/world-model/rules/{rule_id}/promote")
+@app.post("/v1/world-model/rules/{rule_id}/promote", dependencies=[Depends(_require_api_key)])
 async def promote_world_model_rule(rule_id: str) -> JSONResponse:
     if STATE.world_model is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
@@ -429,7 +444,7 @@ async def promote_world_model_rule(rule_id: str) -> JSONResponse:
     return JSONResponse({"promoted": True, "rule": promoted.to_dict()})
 
 
-@app.delete("/v1/world-model/rules/{rule_id}")
+@app.delete("/v1/world-model/rules/{rule_id}", dependencies=[Depends(_require_api_key)])
 async def delete_world_model_rule(rule_id: str, hard: bool = False) -> JSONResponse:
     if STATE.world_model is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
@@ -439,7 +454,7 @@ async def delete_world_model_rule(rule_id: str, hard: bool = False) -> JSONRespo
     return JSONResponse({"deleted": hard, "demoted": not hard, "rule": removed})
 
 
-@app.post("/v1/world-model/compile")
+@app.post("/v1/world-model/compile", dependencies=[Depends(_require_api_key)])
 async def compile_world_model_episode(body: Dict[str, Any]) -> JSONResponse:
     if STATE.world_model is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
@@ -939,4 +954,176 @@ async def ws_voice(ws: WebSocket) -> None:
         with STATE._esc_lock:
             STATE.session_escalations.pop(session_id, None)
             STATE.session_wm_listeners.pop(session_id, None)
+        STATE.active_sessions = max(0, STATE.active_sessions - 1)
+
+
+@app.websocket("/v1/realtime")
+async def ws_openai_realtime(ws: WebSocket) -> None:
+    """OpenAI Realtime-compatible WebSocket endpoint for drop-in voice client integration.
+
+    Supports `session.update`, `input_audio_buffer.append` (base64 PCM16 16kHz),
+    `input_audio_buffer.clear`, `input_audio_buffer.commit`, `conversation.item.create`,
+    `response.create`, and `response.cancel`.
+    """
+    expected_key = (os.environ.get("VOICE_AGENT_API_KEY") or "").strip()
+    if expected_key:
+        auth = (ws.headers.get("authorization") or "").strip()
+        tok = auth[7:].strip() if auth.lower().startswith("bearer ") else (ws.query_params.get("api_key") or "")
+        if not tok or not hmac.compare_digest(tok, expected_key):
+            await ws.close(code=1008, reason="Unauthorized")
+            return
+
+    await ws.accept()
+    if not STATE.ready:
+        await ws.send_json({"type": "error", "error": {"message": f"Server warming up (stage={STATE.load_stage})"}})
+        await ws.close(code=1013)
+        return
+
+    session_id = f"rt_{uuid.uuid4().hex[:10]}"
+    bundle = STATE.tool_bundle
+    wm = STATE.world_model
+    session_state = SessionWorldState(session_id=session_id) if wm is not None else None
+    tts_enabled = bool(bundle.default_tts) and (getattr(STATE.tts, "backend", "none") != "none")
+    task_mgr, t_info, fast_sec = STATE.build_session_tools(
+        bundle=bundle,
+        on_result=lambda *_: None,
+        world_model=wm,
+        session_state=session_state,
+    )
+    wm_sec = wm.render_prompt_context(session_state=session_state) if wm is not None else ""
+    sys_prompt = build_v10_compact_prompt(
+        lang="auto",
+        custom_tools_section=fast_sec,
+        persona_hint=bundle.persona_hint,
+        enable_escalation=bundle.escalation.enabled,
+        world_model_section=wm_sec,
+    )
+    session = STATE.engine.create_session(system_prompt=sys_prompt, session_id=session_id)
+    pcm_chunks: List[np.ndarray] = []
+    pending_text: Optional[str] = None
+    cancel_ev = threading.Event()
+    STATE.active_sessions += 1
+
+    await ws.send_json(
+        {
+            "type": "session.created",
+            "session": {
+                "id": session_id,
+                "model": "gemma4-e4b-duplex-v14",
+                "profile": bundle.profile,
+                "modalities": ["audio", "text"] if tts_enabled else ["text"],
+                "input_audio_format": "pcm16",
+                "output_audio_format": "pcm16",
+                "tools": t_info["active_tools"],
+            },
+        }
+    )
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            ev = json.loads(raw)
+            etype = str(ev.get("type", ""))
+
+            if etype == "session.update":
+                sess_cfg = ev.get("session") or {}
+                if "modalities" in sess_cfg:
+                    tts_enabled = ("audio" in (sess_cfg.get("modalities") or [])) and (
+                        getattr(STATE.tts, "backend", "none") != "none"
+                    )
+                if sess_cfg.get("instructions"):
+                    session.reset(system_prompt=str(sess_cfg["instructions"]))
+                await ws.send_json(
+                    {
+                        "type": "session.updated",
+                        "session": {"id": session_id, "modalities": ["audio", "text"] if tts_enabled else ["text"]},
+                    }
+                )
+            elif etype == "input_audio_buffer.append":
+                b64 = ev.get("audio") or ""
+                if b64:
+                    pcm_i16 = np.frombuffer(base64.b64decode(b64), dtype=np.int16)
+                    if pcm_i16.size > 0:
+                        pcm_chunks.append(pcm_i16.astype(np.float32) / 32768.0)
+            elif etype == "input_audio_buffer.clear":
+                pcm_chunks.clear()
+                await ws.send_json({"type": "input_audio_buffer.cleared"})
+            elif etype == "input_audio_buffer.commit":
+                await ws.send_json({"type": "input_audio_buffer.committed", "item_id": f"item_{uuid.uuid4().hex[:8]}"})
+            elif etype == "conversation.item.create":
+                item = ev.get("item") or {}
+                parts = item.get("content") or []
+                texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text")]
+                if texts:
+                    pending_text = " ".join(texts).strip()
+                await ws.send_json({"type": "conversation.item.created", "item": item})
+            elif etype == "response.cancel":
+                cancel_ev.set()
+            elif etype == "response.create":
+                cancel_ev.clear()
+                resp_id = f"resp_{uuid.uuid4().hex[:8]}"
+                await ws.send_json({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
+                audio_pcm = np.concatenate(pcm_chunks) if pcm_chunks else None
+                pcm_chunks.clear()
+                txt_in = pending_text
+                pending_text = None
+                if audio_pcm is None and not txt_in:
+                    await ws.send_json({"type": "response.done", "response": {"id": resp_id, "status": "completed", "output_text": ""}})
+                    continue
+
+                full_pieces: List[str] = []
+                loop = asyncio.get_running_loop()
+
+                def _gen_sync() -> Dict[str, Any]:
+                    with STATE.gpu_lock:
+                        if audio_pcm is not None:
+                            gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
+                        else:
+                            gen = session.stream_text_turn(txt_in or "", cancel_event=cancel_ev)
+                        try:
+                            while True:
+                                step = next(gen)
+                                if getattr(step, "text_piece", ""):
+                                    full_pieces.append(step.text_piece)
+                        except StopIteration as stop:
+                            return stop.value or {}
+                    return {}
+
+                stats = await loop.run_in_executor(None, _gen_sync)
+                reply_txt = str(stats.get("text") or "".join(full_pieces))
+                if reply_txt:
+                    await ws.send_json({"type": "response.text.delta", "response_id": resp_id, "delta": reply_txt})
+                    if tts_enabled and STATE.tts is not None:
+                        def _synth_all() -> np.ndarray:
+                            chunks = [
+                                w for w, _sr in STATE.tts.synthesize_stream(reply_txt, cancel_check=cancel_ev.is_set)
+                                if w is not None and len(w) > 0
+                            ]
+                            return np.concatenate(chunks) if chunks else np.zeros((0,), dtype=np.float32)
+
+                        wav = await loop.run_in_executor(None, _synth_all)
+                        if len(wav) > 0:
+                            pcm16 = np.clip(wav * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                            await ws.send_json(
+                                {
+                                    "type": "response.audio.delta",
+                                    "response_id": resp_id,
+                                    "delta": base64.b64encode(pcm16).decode("ascii"),
+                                }
+                            )
+                await ws.send_json(
+                    {
+                        "type": "response.done",
+                        "response": {
+                            "id": resp_id,
+                            "status": "completed",
+                            "output_text": reply_txt,
+                            "ttft_ms": float(stats.get("ttft_ms", 0.0)),
+                        },
+                    }
+                )
+    except WebSocketDisconnect:
+        pass
+    finally:
+        cancel_ev.set()
         STATE.active_sessions = max(0, STATE.active_sessions - 1)

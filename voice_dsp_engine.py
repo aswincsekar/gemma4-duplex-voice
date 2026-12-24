@@ -36,7 +36,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy.signal import butter, sosfilt, sosfilt_zi
 import soundfile as sf
-import torch
 
 PLAY_SR = 24000
 
@@ -641,7 +640,9 @@ class StudioKokoroVoiceEngine:
         sg._studio_phase_end = None
         sg._studio_pc_enabled = True
 
-        def _f02sine_pc(f0_values: torch.Tensor) -> torch.Tensor:
+        def _f02sine_pc(f0_values: Any) -> Any:
+            import torch
+
             if not getattr(sg, "_studio_pc_enabled", True):
                 return orig_f02sine(f0_values)
             rad_values = (f0_values / sg.sampling_rate) % 1.0
@@ -770,11 +771,10 @@ class StudioKokoroVoiceEngine:
         self._voice_cache[voice_spec] = pack
         return pack
 
-    @torch.no_grad()
     def _neural_decode_phonemes(
         self,
         phonemes: str,
-        pack: torch.Tensor,
+        pack: Any,
         *,
         speed: float,
         pitch_semitones: float,
@@ -784,6 +784,34 @@ class StudioKokoroVoiceEngine:
         use_phase_continuity: bool,
     ) -> np.ndarray:
         """Direct Kokoro neural forward with F0 pitch/expressiveness control + SineGen harmonic phase carry."""
+        import torch
+
+        with torch.no_grad():
+            return self._neural_decode_phonemes_inner(
+                phonemes,
+                pack,
+                speed=speed,
+                pitch_semitones=pitch_semitones,
+                pitch_variance=pitch_variance,
+                energy_scale=energy_scale,
+                is_question=is_question,
+                use_phase_continuity=use_phase_continuity,
+            )
+
+    def _neural_decode_phonemes_inner(
+        self,
+        phonemes: str,
+        pack: Any,
+        *,
+        speed: float,
+        pitch_semitones: float,
+        pitch_variance: float,
+        energy_scale: float,
+        is_question: bool,
+        use_phase_continuity: bool,
+    ) -> np.ndarray:
+        import torch
+
         m = self.model
         ids = [m.vocab[p] for p in phonemes if p in m.vocab]
         if not ids:

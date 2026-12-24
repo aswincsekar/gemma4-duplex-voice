@@ -281,37 +281,7 @@ def resample_24k_to_16k(wav_24k: np.ndarray) -> np.ndarray:
     return np.interp(xq, xp, x).astype(np.float32)
 
 
-class FastSileroVAD:
-    """2 MB ONNX Silero VAD on CPU (zero Metal GPU contention) with energy fallback."""
-
-    def __init__(self) -> None:
-        self._model = None
-        self._torch = None
-        try:
-            import torch
-            from silero_vad import load_silero_vad
-
-            self._torch = torch
-            self._model = load_silero_vad(onnx=True)
-            self.reset()
-        except Exception as exc:
-            print(f"[VAD] Silero ONNX unavailable ({exc}); using RMS energy fallback.")
-
-    def reset(self) -> None:
-        if self._model is not None and hasattr(self._model, "reset_states"):
-            self._model.reset_states()
-
-    def speech_prob(self, chunk_512: np.ndarray) -> float:
-        x = np.asarray(chunk_512, dtype=np.float32).reshape(-1)
-        if self._model is None:
-            return 1.0 if rms_dbfs(x) > -38.0 else 0.0
-        if x.size != VAD_CHUNK_SAMPLES:
-            if x.size < VAD_CHUNK_SAMPLES:
-                x = np.pad(x, (0, VAD_CHUNK_SAMPLES - x.size))
-            else:
-                x = x[:VAD_CHUNK_SAMPLES]
-        t = self._torch.from_numpy(x)
-        return float(self._model(t, MIC_SR))
+from audio.vad import FastSileroVAD
 
 
 def _dispatch_parsed_commands(

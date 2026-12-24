@@ -123,11 +123,11 @@ def cmd_doctor() -> int:
         ("mlx_lm", "mlx-lm"),
         ("mlx_vlm", "mlx-vlm"),
         ("mlx_audio", "mlx-audio"),
-        ("kokoro", "kokoro"),
-        ("silero_vad", "silero-vad"),
+        ("onnxruntime", "onnxruntime"),
         ("sounddevice", "sounddevice"),
         ("yaml", "PyYAML"),
         ("huggingface_hub", "huggingface-hub"),
+        ("kokoro", "kokoro"),
     ):
         print(f"  Package {mod:<15}: {_pkg(mod, dist)}")
 
