@@ -1244,12 +1244,15 @@ class StreamingGemma4VoiceEngine:
     # ── v14.2 Zero-Weight Model-Driven Semantic Turn-Taking (COMPLETE vs WAIT) Probe ──
 
     _EOT_PROBE_PROMPT = (
-        "You are a conversational turn-taking classifier for a live voice assistant. "
-        "Listen carefully to the user's speech up to a brief pause and decide whether the user "
-        "has FINISHED their turn or is STILL SPEAKING / MID-THOUGHT. Output ONLY one letter:\n"
-        "C = COMPLETE turn (finished question, command, greeting, or full statement ready for an immediate reply).\n"
-        "W = WAIT / INCOMPLETE (paused mid-sentence, trailing off on 'um/uh/and/so/but/because/I want to/can you...', "
-        "listing items, hesitating, or still formulating their thought — let the user keep speaking!)."
+        "You are a strict turn-taking classifier for a live voice call. "
+        "Listen carefully to the LAST words of the user's audio and decide if the user is STILL MID-SENTENCE or FINISHED. "
+        "Reply with ONLY one single letter: W or C.\n"
+        "W = WAIT / INCOMPLETE (sentence cut off or trailing off on a preposition like 'to/in/for/from/at/about', "
+        "conjunction like 'and/but/so/because', filler like 'um/uh', or missing the main noun/object — e.g. "
+        "'I want to check the weather in, um', 'Can you find me a load from Dallas to', 'So basically I was thinking').\n"
+        "C = COMPLETE (full, grammatically complete question, command, or greeting ready for an immediate answer — e.g. "
+        "'What is the weather in Tokyo right now?', 'Find flatbed loads from Dallas to Atlanta.', 'Hello, how are you?').\n"
+        "When in doubt or if the ending sounds unfinished, ALWAYS output W."
     )
 
     def init_eot_probe(self) -> float:
