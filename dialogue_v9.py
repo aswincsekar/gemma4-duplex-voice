@@ -319,9 +319,12 @@ def build_v10_compact_prompt(
         extra.append(world_model_section.strip())
     if enable_overlap_control:
         extra.append(
-            "Overlap & Interruptions: If `[INTERRUPTED_AT]` and `[UNSPOKEN_REMAINDER]` appear, answer the user's "
-            "clarification directly and concisely (e.g. 'Three o'clock.') without repeating everything; if "
-            "`[SIMULTANEOUS_START]` or `[FLOOR_HANDOFF]` appears and the user yielded ('you go first'), smoothly finish your point."
+            "Overlap, Interruptions & Parallel Additions: "
+            "If `[INTERRUPTED_AT]` and `[UNSPOKEN_REMAINDER]` appear, you know the exact words the user heard before interrupting — "
+            "answer their clarification or pivot concisely without repeating what they already heard. "
+            "If `[USER_ADDED_MID_REPLY]` appears alongside a `[TOOL_RESULT]`, you just finished your previous answer while this tool ran in the background — "
+            "bridge smoothly and naturally into the added result (e.g. 'And over in New Delhi, ...') without repeating your previous answer. "
+            "If `[SIMULTANEOUS_START]` or `[FLOOR_HANDOFF]` appears and the user yielded ('you go first'), smoothly finish your point."
         )
     if lang == "ta":
         extra.append("STRICT LANGUAGE LOCK: Reply ONLY in natural spoken Tamil script (தமிழ்).")

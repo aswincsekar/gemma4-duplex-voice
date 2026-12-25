@@ -28,12 +28,18 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import json
+import re
 import time
-from typing import Any, Callable, Deque, Dict, List, Literal, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 
+from agents.background_worker import ToolAwareClauseParser, normalize_tool_args
+
 OverlapLabel = Literal["BACKCHANNEL", "INTERRUPT", "YIELD", "NOISE"]
+OverlapForkIntent = Literal["BACKCHANNEL", "ADDITIVE", "INTERRUPT", "NOISE"]
+OverlapForkAction = Literal["KEEP_TALKING", "KEEP_TALKING_AND_FORK", "HARD_INTERRUPT"]
 ActionKind = Literal[
     "NONE",
     "DUCK",
@@ -516,3 +522,179 @@ class FullDuplexOverlapController:
         self.floor.collision_active = False
         self.floor.collision_count = 0
         return OverlapAction(kind="NONE", verdict=verdict)
+
+
+# ── v14.4 Dual-Lane Full-Duplex Overlap & Background Tool-Fork Router ──
+
+
+@dataclass
+class OverlapForkDecision:
+    """Result of the detached Gemma 4 dual-lane overlap & background tool-fork probe."""
+
+    intent: OverlapForkIntent = "INTERRUPT"
+    action: OverlapForkAction = "HARD_INTERRUPT"
+    heard_text: str = ""
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    latency_ms: float = 0.0
+    duration_s: float = 0.0
+    audio_tokens: int = 0
+    rms_db: float = -60.0
+    raw_output: str = ""
+
+
+_ADDITIVE_CUES_RE = re.compile(
+    r"^\s*(?:and\s+also|also|and\s+what\s+about|what\s+about|how\s+about|oh\s+and|plus|too\b|maybe\s+in\b)",
+    re.IGNORECASE,
+)
+_HARD_STOP_CUES_RE = re.compile(
+    r"\b(?:stop|hold\s+on|wait\s+a\s+sec|never\s*mind|forget\s+(?:that|it|about)|cancel|no\s+no|actually\s+no|shut\s+up|pause)\b",
+    re.IGNORECASE,
+)
+
+
+def build_tools_hint_line(task_mgr: Any, *, max_tools: int = 12) -> str:
+    """Build a compact `name(arg1, arg2)` tool signature line for the detached overlap fork probe."""
+    specs = getattr(task_mgr, "_specs", None)
+    if not isinstance(specs, dict) or not specs:
+        return "check_weather(location), world_fact(query), web_search(query), get_time(timezone), set_timer(duration_seconds, label), set_reminder(time, message)"
+    parts: List[str] = []
+    # Prioritize common fast voice tools first, then any profile-specific tools
+    priority = (
+        "check_weather",
+        "world_fact",
+        "web_search",
+        "get_time",
+        "set_timer",
+        "set_reminder",
+        "convert_units",
+        "currency_rate",
+        "calculate",
+        "latest_news",
+    )
+    ordered = [n for n in priority if n in specs] + [n for n in specs.keys() if n not in priority]
+    for name in ordered[:max_tools]:
+        sp = specs.get(name)
+        params = getattr(sp, "parameters", None)
+        arg_names: List[str] = []
+        if isinstance(params, dict):
+            props = params.get("properties") if isinstance(params.get("properties"), dict) else params
+            if isinstance(props, dict):
+                arg_names = [str(k) for k in list(props.keys())[:3]]
+        sig = f"{name}({', '.join(arg_names)})" if arg_names else f"{name}()"
+        parts.append(sig)
+    return ", ".join(parts)
+
+
+def parse_overlap_fork_output(
+    raw_text: str,
+    *,
+    available_tools: Optional[Sequence[str]] = None,
+) -> OverlapForkDecision:
+    """Parse structured `INTENT / HEARD / TOOL` output from the detached overlap fork probe."""
+    txt = str(raw_text or "").strip()
+    intent: OverlapForkIntent = "INTERRUPT"
+    heard = ""
+    tool_calls: List[Dict[str, Any]] = []
+    avail_set = {str(t).strip().lower() for t in (available_tools or []) if str(t).strip()}
+
+    def _extract_tagged_cmds(chunk: str) -> List[Dict[str, Any]]:
+        p = ToolAwareClauseParser()
+        _, c1 = p.feed(chunk)
+        _, c2 = p.flush()
+        return list(c1) + list(c2)
+
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m_int = re.match(r"^INTENT\s*:\s*([A-Za-z_]+)", s, re.IGNORECASE)
+        if m_int:
+            val = m_int.group(1).strip().upper()
+            if val in ("BACKCHANNEL", "ADDITIVE", "INTERRUPT", "NOISE"):
+                intent = val  # type: ignore[assignment]
+            elif val in ("B", "CONTINUE"):
+                intent = "BACKCHANNEL"
+            elif val in ("A", "FORK"):
+                intent = "ADDITIVE"
+            elif val in ("N", "SILENCE"):
+                intent = "NOISE"
+            else:
+                intent = "INTERRUPT"
+            continue
+
+        m_heard = re.match(r"^HEARD\s*:\s*(.*)$", s, re.IGNORECASE)
+        if m_heard:
+            heard = m_heard.group(1).strip().strip('"').strip("'")
+            continue
+
+        m_tool = re.match(r"^TOOL\s*:\s*(.*)$", s, re.IGNORECASE)
+        if m_tool:
+            rest = m_tool.group(1).strip()
+            if not rest or rest.lower() in ("none", "null", "n/a", "-"):
+                continue
+            # First try XML / native call parser (`<TOOL .../>` or `call:name{...}`)
+            parsed_cmds = _extract_tagged_cmds(rest)
+            if parsed_cmds:
+                for c in parsed_cmds:
+                    cname = str(c.get("name") or "").strip()
+                    if cname:
+                        tool_calls.append(
+                            {"action": "TOOL", "name": cname, "args": normalize_tool_args(cname, c.get("args") or {})}
+                        )
+                continue
+            # Parse `tool_name {"k": "v"}` or `tool_name({"k": "v"})`
+            m_call = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*)?(\{.*\})(?:\s*\))?\s*$", rest)
+            if m_call:
+                cname = m_call.group(1).strip()
+                raw_json = m_call.group(2).strip()
+                args_obj: Any = {}
+                try:
+                    args_obj = json.loads(raw_json)
+                except Exception:
+                    try:
+                        args_obj = json.loads(raw_json.replace("'", '"'))
+                    except Exception:
+                        args_obj = raw_json
+                tool_calls.append({"action": "TOOL", "name": cname, "args": normalize_tool_args(cname, args_obj)})
+
+    # Also catch any standalone XML/native tool tag emitted outside a `TOOL:` prefix
+    if not tool_calls and ("<TOOL" in txt or "call:" in txt):
+        for c in _extract_tagged_cmds(txt):
+            cname = str(c.get("name") or "").strip()
+            if cname:
+                tool_calls.append(
+                    {"action": "TOOL", "name": cname, "args": normalize_tool_args(cname, c.get("args") or {})}
+                )
+
+    # Filter unknown tool names if an allow-list was provided
+    if avail_set and tool_calls:
+        tool_calls = [c for c in tool_calls if str(c.get("name", "")).lower() in avail_set]
+
+    # Guardrails:
+    # 1. Explicit hard-stop cues ALWAYS override to INTERRUPT
+    if heard and _HARD_STOP_CUES_RE.search(heard):
+        intent = "INTERRUPT"
+        tool_calls = []
+    # 2. Pure noise / inaudible -> keep talking without interrupting
+    elif intent == "NOISE" or (not heard and not tool_calls) or heard.lower() in ("[inaudible]", "inaudible", "none"):
+        intent = "NOISE"
+        tool_calls = []
+    # 3. If model emitted a valid tool call on an additive phrase (e.g. "and also New Delhi"), ensure ADDITIVE
+    elif tool_calls and intent != "INTERRUPT" and (intent == "ADDITIVE" or _ADDITIVE_CUES_RE.search(heard)):
+        intent = "ADDITIVE"
+
+    if intent in ("BACKCHANNEL", "NOISE"):
+        action: OverlapForkAction = "KEEP_TALKING"
+    elif intent == "ADDITIVE":
+        action = "KEEP_TALKING_AND_FORK"
+    else:
+        action = "HARD_INTERRUPT"
+        tool_calls = []
+
+    return OverlapForkDecision(
+        intent=intent,
+        action=action,
+        heard_text=heard,
+        tool_calls=tool_calls,
+        raw_output=txt,
+    )

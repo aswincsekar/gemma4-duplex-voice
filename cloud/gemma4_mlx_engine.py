@@ -67,6 +67,30 @@ class Gemma4MlxSession:
 
         return self.engine._executor.submit(_transcribe).result()
 
+    def analyze_overlap(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        active_assistant_text: str = "",
+        last_tool_hint: str = "",
+        tools_hint: str = "",
+        available_tools: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Run zero-weight Gemma 4 E4B dual-lane overlap & background tool-fork probe on MLX thread."""
+        wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+
+        def _analyze() -> Dict[str, Any]:
+            assert self.engine._eng is not None
+            return self.engine._eng.analyze_overlap_and_fork(
+                wav,
+                active_assistant_text=active_assistant_text,
+                last_tool_hint=last_tool_hint,
+                tools_hint=tools_hint,
+                available_tools=available_tools,
+            )
+
+        return self.engine._executor.submit(_analyze).result()
+
     def stream_audio_turn(
         self,
         pcm_16k: np.ndarray,
@@ -275,9 +299,11 @@ class Gemma4MlxVoiceEngine:
             )
             eot_ms = self._eng.init_eot_probe()
             asr_ms = self._eng.init_asr_probe()
+            fork_ms = self._eng.init_overlap_fork_probe()
             dt = time.monotonic() - t0
             print(
-                f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s (EoT={eot_ms:.0f}ms, ASR={asr_ms:.0f}ms) | "
+                f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s "
+                f"(EoT={eot_ms:.0f}ms, ASR={asr_ms:.0f}ms, Fork={fork_ms:.0f}ms) | "
                 f"model={mid} | adapter={resolved_adapter or 'none'}",
                 flush=True,
             )

@@ -45,6 +45,10 @@ from agents.async_escalation import (
     EscalationConfig,
     register_escalation_tools,
 )
+from agents.duplex_overlap import (
+    build_overlap_context_prefix,
+    build_tools_hint_line,
+)
 from agents.eot_detector import (
     decide_turn_completeness,
     estimate_acoustic_completeness,
@@ -705,11 +709,19 @@ async def ws_voice(ws: WebSocket) -> None:
         persona_hint=bundle.persona_hint,
         enable_escalation=bundle.escalation.enabled,
         world_model_section=wm_sec,
+        enable_overlap_control=True,
     )
     session = STATE.engine.create_session(system_prompt=sys_prompt, session_id=session_id)
     vt = DialogueVarietyTracker()
     cancel_ev = threading.Event()
     pcm_chunks: List[np.ndarray] = []
+    overlap_chunks: List[np.ndarray] = []
+    overlap_mode = False
+    overlap_ctx: Dict[str, Any] = {}
+    last_assistant_text = ""
+    last_dispatched_tool = ""
+    pending_overlap_prefix = ""
+    pending_additive_notes: List[str] = []
 
     async def _speak_and_send(text_clause: str, stats_meta: Dict[str, Any]) -> None:
         if cancel_ev.is_set():
@@ -776,8 +788,14 @@ async def ws_voice(ws: WebSocket) -> None:
         except Exception as exc:
             print(f"  [Gemma4 Heard] probe skipped ({exc})", flush=True)
 
-    async def _run_turn(audio_pcm: Optional[np.ndarray] = None, text_in: Optional[str] = None) -> None:
-        nonlocal turn_counter, last_eot_prob
+    async def _run_turn(
+        audio_pcm: Optional[np.ndarray] = None,
+        text_in: Optional[str] = None,
+        prefix_text: str = "",
+        pre_heard_text: Optional[str] = None,
+        suppress_hold_cue: bool = False,
+    ) -> None:
+        nonlocal turn_counter, last_eot_prob, last_assistant_text, last_dispatched_tool
         cancel_ev.clear()
         ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
 
@@ -792,17 +810,31 @@ async def ws_voice(ws: WebSocket) -> None:
             est_toks = max(1, int(round(dur_s * 25.0)))
             rms = float(np.sqrt(np.mean(audio_pcm.astype(np.float64) ** 2) + 1e-12)) if audio_pcm.size else 0.0
             rms_db = round(float(20.0 * math.log10(max(rms, 1e-6))), 1)
-            await ws.send_json(
-                {
-                    "type": "user_audio_meta",
-                    "turn_id": turn_id,
-                    "duration_s": dur_s,
-                    "audio_tokens": est_toks,
-                    "rms_db": rms_db,
-                    "eot_prob": round(turn_eot_prob, 3) if turn_eot_prob is not None else None,
-                    "transcribing": bool(show_heard and hasattr(session, "transcribe_audio")),
-                }
-            )
+            if pre_heard_text:
+                await ws.send_json(
+                    {
+                        "type": "user_heard",
+                        "turn_id": turn_id,
+                        "text": pre_heard_text,
+                        "duration_s": dur_s,
+                        "audio_tokens": est_toks,
+                        "rms_db": rms_db,
+                        "eot_prob": round(turn_eot_prob, 3) if turn_eot_prob is not None else None,
+                        "latency_ms": 0.0,
+                    }
+                )
+            else:
+                await ws.send_json(
+                    {
+                        "type": "user_audio_meta",
+                        "turn_id": turn_id,
+                        "duration_s": dur_s,
+                        "audio_tokens": est_toks,
+                        "rms_db": rms_db,
+                        "eot_prob": round(turn_eot_prob, 3) if turn_eot_prob is not None else None,
+                        "transcribing": bool(show_heard and hasattr(session, "transcribe_audio")),
+                    }
+                )
 
         def _gen_worker() -> None:
             try:
@@ -820,7 +852,11 @@ async def ws_voice(ws: WebSocket) -> None:
                     hop_async = False
 
                     if hop == 0 and audio_pcm is not None:
-                        gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
+                        gen = session.stream_audio_turn(
+                            audio_pcm,
+                            prefix_text=prefix_text,
+                            cancel_event=cancel_ev,
+                        )
                     else:
                         msg = next_meta if hop > 0 else str(text_in or "")
                         gen = session.stream_text_turn(msg, tool_temperature=0.15, cancel_event=cancel_ev)
@@ -848,7 +884,7 @@ async def ws_voice(ws: WebSocket) -> None:
                                 )
                             for c in clauses:
                                 if hop_async and len(c.split()) <= 6:
-                                    if emitted_hold:
+                                    if suppress_hold_cue or emitted_hold:
                                         continue
                                     emitted_hold = True
                                     c = vt.vary_hold_cue(c, lang=detect_script_lang(c))
@@ -877,7 +913,7 @@ async def ws_voice(ws: WebSocket) -> None:
                         )
                     for c in cl_f:
                         if hop_async and len(c.split()) <= 6:
-                            if emitted_hold:
+                            if suppress_hold_cue or emitted_hold:
                                 continue
                             emitted_hold = True
                             c = vt.vary_hold_cue(c, lang=detect_script_lang(c))
@@ -905,11 +941,15 @@ async def ws_voice(ws: WebSocket) -> None:
             if kind == "tool_dispatch":
                 calls = payload if isinstance(payload, list) else []
                 tool_names = [str(c.get("name") or "") if isinstance(c, dict) else str(c) for c in calls]
+                if calls and isinstance(calls[-1], dict):
+                    last_dispatched_tool = f"{calls[-1].get('name', '')}({json.dumps(calls[-1].get('args', {}), ensure_ascii=False)})"
                 await ws.send_json({"type": "tool_dispatch", "tools": tool_names, "calls": calls})
             elif kind == "clause":
                 cl_txt, st_meta = payload
                 await _speak_and_send(cl_txt, st_meta)
             elif kind == "done":
+                if payload["text"]:
+                    last_assistant_text = str(payload["text"])
                 if esc_mgr is not None:
                     if payload["text"]:
                         esc_mgr.record_turn("assistant", payload["text"])
@@ -935,6 +975,7 @@ async def ws_voice(ws: WebSocket) -> None:
                     audio_pcm is not None
                     and turn_id is not None
                     and show_heard
+                    and not pre_heard_text
                     and not cancel_ev.is_set()
                     and hasattr(session, "transcribe_audio")
                 ):
@@ -959,6 +1000,9 @@ async def ws_voice(ws: WebSocket) -> None:
                     notes.append(result_q.get_nowait())
 
                 lines = []
+                if pending_additive_notes:
+                    lines.extend(pending_additive_notes)
+                    pending_additive_notes.clear()
                 for n_id, n_name, n_pay in notes:
                     await ws.send_json({"type": "tool_result", "id": n_id, "tool": n_name, "payload": n_pay})
                     p_obj = format_tool_payload_for_voice_llm(n_name, n_pay)
@@ -969,7 +1013,7 @@ async def ws_voice(ws: WebSocket) -> None:
                 # If the user just barged in and is actively speaking right now, wait briefly
                 # so the proactive briefing doesn't talk over their live utterance.
                 wait_deadline = time.monotonic() + 4.0
-                while pcm_chunks and (time.monotonic() - last_audio_chunk_at) < 0.55 and time.monotonic() < wait_deadline:
+                while (pcm_chunks or overlap_mode) and (time.monotonic() - last_audio_chunk_at) < 0.55 and time.monotonic() < wait_deadline:
                     await asyncio.sleep(0.05)
 
                 async with turn_run_lock:
@@ -1011,6 +1055,7 @@ async def ws_voice(ws: WebSocket) -> None:
                             await _speak_and_send(pl[0], pl[1])
                         elif kind == "done":
                             if pl.get("text"):
+                                last_assistant_text = str(pl["text"])
                                 vt.record_reply(str(pl["text"]))
                             await ws.send_json(
                                 {
@@ -1044,15 +1089,38 @@ async def ws_voice(ws: WebSocket) -> None:
                 active_turn_task.cancel()
         active_turn_task = None
 
-    async def _launch_turn(audio_pcm: Optional[np.ndarray] = None, text_in: Optional[str] = None) -> None:
-        nonlocal active_turn_task
+    async def _launch_turn(
+        audio_pcm: Optional[np.ndarray] = None,
+        text_in: Optional[str] = None,
+        prefix_text: str = "",
+        pre_heard_text: Optional[str] = None,
+    ) -> None:
+        nonlocal active_turn_task, pending_overlap_prefix
         await _cancel_active_turn()
+        eff_prefix = prefix_text
+        if not eff_prefix and pending_overlap_prefix:
+            eff_prefix = pending_overlap_prefix
+            pending_overlap_prefix = ""
 
         async def _guarded() -> None:
             async with turn_run_lock:
-                await _run_turn(audio_pcm=audio_pcm, text_in=text_in)
+                await _run_turn(
+                    audio_pcm=audio_pcm,
+                    text_in=text_in,
+                    prefix_text=eff_prefix,
+                    pre_heard_text=pre_heard_text,
+                )
 
         active_turn_task = asyncio.create_task(_guarded())
+
+    async def _queue_followup_text(text_in: str, *, suppress_hold_cue: bool = True) -> None:
+        """Queue a non-cancelling continuation behind the current reply (for additive overlap)."""
+
+        async def _run_followup() -> None:
+            async with turn_run_lock:
+                await _run_turn(text_in=text_in, suppress_hold_cue=suppress_hold_cue)
+
+        asyncio.create_task(_run_followup())
 
     def _wm_rules_snapshot() -> List[Dict[str, Any]]:
         if wm is None:
@@ -1082,16 +1150,188 @@ async def ws_voice(ws: WebSocket) -> None:
             if msg.get("bytes") is not None:
                 arr = np.frombuffer(msg["bytes"], dtype=np.float32)
                 if arr.size > 0:
-                    pcm_chunks.append(arr)
+                    if overlap_mode:
+                        overlap_chunks.append(arr)
+                    else:
+                        pcm_chunks.append(arr)
                     audio_chunk_seq += 1
                     last_audio_chunk_at = time.monotonic()
             elif msg.get("text") is not None:
                 data = json.loads(msg["text"])
                 mtype = str(data.get("type", "")).lower()
-                if mtype == "barge_in":
+                if mtype == "overlap_start":
+                    overlap_mode = True
+                    overlap_chunks.clear()
+                    overlap_ctx = {
+                        "heard_prefix": str(data.get("heard_prefix") or ""),
+                        "unspoken_remainder": str(data.get("unspoken_remainder") or ""),
+                        "full_text": str(data.get("full_text") or last_assistant_text),
+                        "remaining_ms": float(data.get("remaining_ms") or 0.0),
+                    }
+                elif mtype == "overlap_end":
+                    overlap_mode = False
+                    if data.get("heard_prefix") is not None:
+                        overlap_ctx["heard_prefix"] = str(data.get("heard_prefix") or overlap_ctx.get("heard_prefix", ""))
+                    if data.get("unspoken_remainder") is not None:
+                        overlap_ctx["unspoken_remainder"] = str(
+                            data.get("unspoken_remainder") or overlap_ctx.get("unspoken_remainder", "")
+                        )
+                    if data.get("full_text"):
+                        overlap_ctx["full_text"] = str(data.get("full_text"))
+
+                    if not overlap_chunks:
+                        await ws.send_json({"type": "overlap_action", "action": "KEEP_TALKING", "intent": "NOISE", "heard_text": ""})
+                        continue
+
+                    ov_pcm = np.concatenate(overlap_chunks)
+                    overlap_chunks.clear()
+                    active_txt = str(overlap_ctx.get("full_text") or last_assistant_text or "")
+                    avail_names = list(getattr(task_mgr, "_specs", {}).keys())
+                    tools_hint = build_tools_hint_line(task_mgr)
+
+                    if hasattr(session, "analyze_overlap"):
+                        try:
+                            ov_res = await loop.run_in_executor(
+                                None,
+                                lambda: session.analyze_overlap(
+                                    ov_pcm,
+                                    active_assistant_text=active_txt,
+                                    last_tool_hint=last_dispatched_tool,
+                                    tools_hint=tools_hint,
+                                    available_tools=avail_names,
+                                ),
+                            )
+                        except Exception as exc:
+                            print(f"  [DualLane Overlap] probe error ({exc}) -> fallback INTERRUPT", flush=True)
+                            ov_res = {"intent": "INTERRUPT", "action": "HARD_INTERRUPT", "heard_text": "", "tool_calls": []}
+                    else:
+                        ov_res = {"intent": "INTERRUPT", "action": "HARD_INTERRUPT", "heard_text": "", "tool_calls": []}
+
+                    intent = str(ov_res.get("intent") or "INTERRUPT").upper()
+                    action = str(ov_res.get("action") or "HARD_INTERRUPT").upper()
+                    heard_txt = str(ov_res.get("heard_text") or "").strip()
+                    fork_cmds = list(ov_res.get("tool_calls") or [])
+                    lat_ms = float(ov_res.get("latency_ms") or 0.0)
+                    print(
+                        f"  [DualLane Overlap] intent={intent} action={action} heard={heard_txt!r} "
+                        f"tools={[c.get('name') for c in fork_cmds]} ({lat_ms:.0f}ms)",
+                        flush=True,
+                    )
+
+                    if action == "KEEP_TALKING":
+                        await ws.send_json(
+                            {
+                                "type": "overlap_action",
+                                "action": "KEEP_TALKING",
+                                "intent": intent,
+                                "heard_text": heard_txt,
+                                "latency_ms": round(lat_ms, 1),
+                            }
+                        )
+                    elif action == "KEEP_TALKING_AND_FORK":
+                        if show_heard and heard_txt:
+                            turn_counter += 1
+                            await ws.send_json(
+                                {
+                                    "type": "user_heard",
+                                    "turn_id": f"u{turn_counter}",
+                                    "text": heard_txt,
+                                    "duration_s": float(ov_res.get("duration_s") or round(ov_pcm.size / 16000.0, 2)),
+                                    "audio_tokens": int(ov_res.get("audio_tokens") or max(1, int(round((ov_pcm.size / 16000.0) * 25.0)))),
+                                    "rms_db": float(ov_res.get("rms_db") or -30.0),
+                                    "latency_ms": round(lat_ms, 1),
+                                    "overlap_intent": "ADDITIVE",
+                                }
+                            )
+                        # 1. Tell browser FIRST to resume paused playback seamlessly
+                        await ws.send_json(
+                            {
+                                "type": "overlap_action",
+                                "action": "KEEP_TALKING_AND_FORK",
+                                "intent": "ADDITIVE",
+                                "heard_text": heard_txt,
+                                "tools": [str(c.get("name") or "") for c in fork_cmds],
+                                "calls": [{"name": c.get("name"), "args": c.get("args", {})} for c in fork_cmds],
+                                "latency_ms": round(lat_ms, 1),
+                            }
+                        )
+                        # 2. Fork background tool(s) immediately while current reply finishes!
+                        if fork_cmds:
+                            calls_out: List[Dict[str, Any]] = []
+                            sync_res, did_async = _dispatch_cmds_cloud(
+                                fork_cmds,
+                                task_mgr,
+                                world_model=wm,
+                                session_state=session_state,
+                                applied_rules_by_tool=applied_rules_by_tool,
+                                dispatched_calls=calls_out,
+                            )
+                            tool_names = [str(c.get("name") or "") for c in calls_out]
+                            await ws.send_json(
+                                {
+                                    "type": "tool_dispatch",
+                                    "tools": tool_names,
+                                    "calls": calls_out,
+                                    "forked": True,
+                                }
+                            )
+                            if heard_txt:
+                                pending_additive_notes.append(
+                                    f'[USER_ADDED_MID_REPLY] While you were finishing your previous reply, the user added: "{heard_txt}". '
+                                    "Bridge smoothly into this new result without repeating what you already said."
+                                )
+                            # If any forked tool completed synchronously, push onto result_q for smooth delivery
+                            for s_idx, (s_name, s_pay) in enumerate(sync_res):
+                                result_q.put_nowait((f"fork_{turn_counter}_{s_idx}", s_name, s_pay))
+                        elif heard_txt:
+                            # Fallback additive follow-up: still allow live tool call silently without filler,
+                            # or answer concisely in 1 sentence if the info is already in context!
+                            pending_additive_notes.append(
+                                f'[USER_ADDED_MID_REPLY] While you were finishing your previous reply, the user added: "{heard_txt}". '
+                                "Bridge smoothly into this new result without repeating what you already said."
+                            )
+                            await _queue_followup_text(
+                                f'[USER_ADDED_MID_REPLY] "{heard_txt}"\n'
+                                "If this requires live information (weather, current facts, search, time, timers, or any tool), "
+                                "emit ONLY the `<TOOL .../>` tag with NO filler words and NEVER guess live data from memory. "
+                                "Otherwise bridge smoothly in 1 concise sentence without repeating your previous answer."
+                            )
+                    else:
+                        # HARD_INTERRUPT: cancel current reply, ground KV with exact heard/unspoken split, and answer immediately
+                        cancel_ev.set()
+                        ov_prefix = build_overlap_context_prefix(
+                            str(overlap_ctx.get("heard_prefix") or ""),
+                            str(overlap_ctx.get("unspoken_remainder") or ""),
+                        )
+                        await ws.send_json(
+                            {
+                                "type": "overlap_action",
+                                "action": "HARD_INTERRUPT",
+                                "intent": "INTERRUPT",
+                                "heard_text": heard_txt,
+                                "latency_ms": round(lat_ms, 1),
+                            }
+                        )
+                        await _launch_turn(
+                            audio_pcm=ov_pcm,
+                            prefix_text=ov_prefix,
+                            pre_heard_text=heard_txt or None,
+                        )
+                elif mtype == "barge_in":
                     cancel_ev.set()
-                    pcm_chunks.clear()
-                    print(f"  [VoiceWS] Barge-in received (session={session_id})", flush=True)
+                    keep_audio = bool(data.get("keep_audio", False))
+                    if keep_audio and overlap_chunks:
+                        pcm_chunks.extend(overlap_chunks)
+                        overlap_chunks.clear()
+                    else:
+                        pcm_chunks.clear()
+                        overlap_chunks.clear()
+                    overlap_mode = False
+                    hp = str(data.get("heard_prefix") or overlap_ctx.get("heard_prefix") or "")
+                    rem = str(data.get("unspoken_remainder") or overlap_ctx.get("unspoken_remainder") or "")
+                    if hp or rem:
+                        pending_overlap_prefix = build_overlap_context_prefix(hp, rem)
+                    print(f"  [VoiceWS] Barge-in received (session={session_id}, keep_audio={keep_audio})", flush=True)
                     await ws.send_json({"type": "barge_in_ack"})
                 elif mtype == "pause_check":
                     # Model-driven semantic turn-taking: ask Gemma 4 E4B whether the user
@@ -1211,6 +1451,7 @@ async def ws_voice(ws: WebSocket) -> None:
                             persona_hint=bundle.persona_hint,
                             enable_escalation=bundle.escalation.enabled,
                             world_model_section=wm_sec,
+                            enable_overlap_control=True,
                         )
                         await _cancel_active_turn()
                         session.reset(system_prompt=sys_prompt)

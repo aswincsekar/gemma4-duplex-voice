@@ -533,3 +533,182 @@ def test_realtime_ws_delivers_async_tool_result_proactively(monkeypatch) -> None
             assert seen_fn_call is True
             assert len(done_responses) >= 2
             assert any("resp_tool_" in r["id"] for r in done_responses)
+
+
+def test_parse_overlap_fork_output_all_intents() -> None:
+    """Verify dual-lane overlap & tool-fork parser across ADDITIVE, BACKCHANNEL, INTERRUPT, and NOISE."""
+    from agents.duplex_overlap import parse_overlap_fork_output
+
+    # 1. Additive with JSON args
+    d1 = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: and also New Delhi\nTOOL: check_weather {"location": "New Delhi"}',
+        available_tools=["check_weather", "world_fact"],
+    )
+    assert d1.intent == "ADDITIVE"
+    assert d1.action == "KEEP_TALKING_AND_FORK"
+    assert d1.heard_text == "and also New Delhi"
+    assert len(d1.tool_calls) == 1
+    assert d1.tool_calls[0]["name"] == "check_weather"
+    assert d1.tool_calls[0]["args"] == {"location": "New Delhi"}
+
+    # 2. Additive with XML tool tag
+    d2 = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: also Mumbai\nTOOL: <TOOL name="check_weather" args=\'{"location": "Mumbai"}\' />',
+        available_tools=["check_weather"],
+    )
+    assert d2.action == "KEEP_TALKING_AND_FORK"
+    assert d2.tool_calls[0]["args"]["location"] == "Mumbai"
+
+    # 3. Backchannel keeps talking
+    d3 = parse_overlap_fork_output("INTENT: BACKCHANNEL\nHEARD: uh-huh")
+    assert d3.intent == "BACKCHANNEL"
+    assert d3.action == "KEEP_TALKING"
+    assert d3.tool_calls == []
+
+    # 4. Explicit hard-stop phrase overrides even if model guessed ADDITIVE
+    d4 = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: wait stop never mind\nTOOL: check_weather {"location": "Delhi"}',
+        available_tools=["check_weather"],
+    )
+    assert d4.intent == "INTERRUPT"
+    assert d4.action == "HARD_INTERRUPT"
+    assert d4.tool_calls == []
+
+    # 5. Noise / inaudible keeps talking
+    d5 = parse_overlap_fork_output("INTENT: NOISE\nHEARD: [inaudible]")
+    assert d5.action == "KEEP_TALKING"
+
+
+def test_ws_voice_dual_lane_additive_fork_and_hard_interrupt(monkeypatch) -> None:
+    """Verify /ws/voice forks additive tool in background and grounds hard interrupt with heard/unspoken cursor."""
+    import numpy as np
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    import cloud.server as srv
+
+    captured_prefixes = []
+    probe_mode = {"mode": "additive"}
+
+    with TestClient(srv.app) as client:
+        orig_create = srv.STATE.engine.create_session
+        orig_build = srv.STATE.build_session_tools
+
+        def _create_with_overlap_probe(system_prompt: str, session_id: str):
+            sess = orig_create(system_prompt=system_prompt, session_id=session_id)
+            orig_audio = sess.stream_audio_turn
+
+            def _tracked_audio(pcm_16k, **kwargs):
+                captured_prefixes.append(kwargs.get("prefix_text", ""))
+                return orig_audio(pcm_16k, **kwargs)
+
+            def _analyze_overlap(pcm_16k, **kwargs):
+                if probe_mode["mode"] == "additive":
+                    return {
+                        "intent": "ADDITIVE",
+                        "action": "KEEP_TALKING_AND_FORK",
+                        "heard_text": "and also New Delhi",
+                        "tool_calls": [{"action": "TOOL", "name": "check_weather", "args": {"location": "New Delhi"}}],
+                        "duration_s": 1.1,
+                        "audio_tokens": 28,
+                        "rms_db": -25.0,
+                        "latency_ms": 140.0,
+                    }
+                return {
+                    "intent": "INTERRUPT",
+                    "action": "HARD_INTERRUPT",
+                    "heard_text": "stop, tell me the time instead",
+                    "tool_calls": [],
+                    "duration_s": 1.3,
+                    "audio_tokens": 32,
+                    "rms_db": -24.0,
+                    "latency_ms": 120.0,
+                }
+
+            sess.stream_audio_turn = _tracked_audio  # type: ignore[method-assign]
+            sess.analyze_overlap = _analyze_overlap  # type: ignore[attr-defined]
+            return sess
+
+        def _fast_tools(*args, **kwargs):
+            mgr, info, fast_sec = orig_build(*args, **kwargs)
+            mgr.register_tool(
+                "check_weather",
+                lambda a, ev, cb=None: {"location": a.get("location", "New Delhi"), "temperature": "24C", "condition": "clear skies"},
+                description="Fast mock weather",
+            )
+            return mgr, info, fast_sec
+
+        monkeypatch.setattr(srv.STATE.engine, "create_session", _create_with_overlap_probe)
+        monkeypatch.setattr(srv.STATE, "build_session_tools", _fast_tools)
+
+        with client.websocket_connect("/ws/voice") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "config", "tts": False, "show_heard": True})
+            assert ws.receive_json()["type"] == "config_ack"
+
+            # 1. Additive overlap ("and also New Delhi") while Chennai is playing
+            ws.send_json(
+                {
+                    "type": "overlap_start",
+                    "heard_prefix": "In Chennai it's 28 degrees",
+                    "unspoken_remainder": "and mostly clear, feeling like 29 degrees.",
+                    "full_text": "In Chennai it's 28 degrees and mostly clear, feeling like 29 degrees.",
+                    "remaining_ms": 2100,
+                }
+            )
+            ws.send_bytes((np.ones(16000, dtype=np.float32) * 0.06).tobytes())
+            ws.send_json(
+                {
+                    "type": "overlap_end",
+                    "heard_prefix": "In Chennai it's 28 degrees",
+                    "unspoken_remainder": "and mostly clear, feeling like 29 degrees.",
+                }
+            )
+
+            events = []
+            for _ in range(15):
+                ev = ws.receive_json()
+                events.append(ev)
+                if ev.get("type") == "turn_done" and ev.get("proactive"):
+                    break
+
+            types = [e["type"] for e in events]
+            assert "user_heard" in types
+            assert "overlap_action" in types
+            assert "tool_dispatch" in types
+            assert "tool_result" in types
+            ov_ev = next(e for e in events if e["type"] == "overlap_action")
+            assert ov_ev["action"] == "KEEP_TALKING_AND_FORK"
+            td_ev = next(e for e in events if e["type"] == "tool_dispatch")
+            assert td_ev.get("forked") is True
+            assert td_ev["calls"][0]["args"]["location"] == "New Delhi"
+            # overlap_action MUST arrive before tool_dispatch so browser resumes Chennai tail first!
+            assert types.index("overlap_action") < types.index("tool_dispatch")
+
+            # 2. Hard interrupt grounds KV with exact heard_prefix + unspoken_remainder!
+            probe_mode["mode"] = "interrupt"
+            ws.send_json(
+                {
+                    "type": "overlap_start",
+                    "heard_prefix": "In Chennai it's 28 degrees",
+                    "unspoken_remainder": "and mostly clear.",
+                }
+            )
+            ws.send_bytes((np.ones(16000, dtype=np.float32) * 0.06).tobytes())
+            ws.send_json(
+                {
+                    "type": "overlap_end",
+                    "heard_prefix": "In Chennai it's 28 degrees",
+                    "unspoken_remainder": "and mostly clear.",
+                }
+            )
+            int_events = []
+            for _ in range(10):
+                ev = ws.receive_json()
+                int_events.append(ev)
+                if ev.get("type") == "turn_done":
+                    break
+            assert any(e["type"] == "overlap_action" and e["action"] == "HARD_INTERRUPT" for e in int_events)
+            assert any("[INTERRUPTED_AT:" in p and "[UNSPOKEN_REMAINDER:" in p for p in captured_prefixes)

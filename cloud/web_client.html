@@ -707,16 +707,26 @@
       originBanner.classList.add("show");
     }
 
-    let ws = null, audioCtx = null, mediaStream = null, micNode = null;
+    let ws = null, audioCtx = null, mediaStream = null, micNode = null, playbackGain = null;
     let activeSources = new Set(); // Set<{ src: AudioBufferSourceNode, gain: GainNode }>
+    let scheduledChunks = []; // [{ pcm: Float32Array, startTime, duration }] for non-destructive pause/resume
+    let pausedTailChunks = []; // Float32Array[] preserved while paused during overlap check
+    let playbackClauses = []; // [{ text, startTime, endTime }] for exact heard/unspoken cursor
+    let pausedSnapshot = null;
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
     let inTurnPauses = 0, pauseCheckInFlight = false, nextCheckMs = 520;
     let preRoll = []; // ~180 ms pre-roll so first syllable is never clipped
-    let bargePreRoll = []; // ~200 ms pre-roll captured during playback so barge-in never clips first words
+    let bargePreRoll = []; // ~200 ms pre-roll captured during playback so overlap/barge-in never clips first words
     let bargeVoiceMs = 0, playbackStartedAt = 0, playbackEndedAt = 0, audioChunksPlayed = 0;
     let userVoiceRms = 0.055; // Adaptive EMA of user's speaking RMS during normal turns
     let playbackEchoFloor = 0.008; // Adaptive EMA of Chrome AEC residual speaker echo during playback
     let isAssistantPlaying = false;
+    let isPlaybackPaused = false;
+    let overlapActive = false;
+    let overlapSpeechMs = 0, overlapSilMs = 0;
+    let awaitingOverlapDecision = false;
+    let overlapDecisionTimer = null;
+    let pendingBridgeGap = false;
     let ignoreIncomingAudio = false;
     let awaitingBargeAck = false;
     let speakVizTimer = null;
@@ -759,6 +769,7 @@
       if (typeof m.audio_tokens === "number" && m.audio_tokens > 0) parts.push(`${m.audio_tokens} audio tok`);
       if (typeof m.rms_db === "number" && isFinite(m.rms_db)) parts.push(`${Math.round(m.rms_db)} dB`);
       if (typeof m.eot_prob === "number") parts.push(`EoT ${Math.round(m.eot_prob * 100)}%`);
+      if (m.overlap_intent === "ADDITIVE") parts.push("Parallel Add");
       if (typeof m.latency_ms === "number" && m.latency_ms > 0) parts.push(`${Math.round(m.latency_ms)} ms`);
       return parts.join(" · ");
     }
@@ -828,18 +839,65 @@
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       }
+      if (!playbackGain) {
+        playbackGain = audioCtx.createGain();
+        playbackGain.gain.value = 1.0;
+        playbackGain.connect(audioCtx.destination);
+      }
       if (audioCtx.state === "suspended") {
         await audioCtx.resume();
       }
       telAudio.textContent = audioCtx.state === "running" ? `${Math.round(audioCtx.sampleRate / 1000)} kHz Live` : audioCtx.state;
     }
 
-    function stopAllPlayback() {
+    function setPlaybackDuck(targetGain, rampSec = 0.035) {
+      if (!audioCtx || !playbackGain) return;
+      const now = audioCtx.currentTime;
+      const g = playbackGain.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(Math.max(0.0001, g.value), now);
+      g.linearRampToValueAtTime(Math.max(0.0001, targetGain), now + Math.max(0.01, rampSec));
+    }
+
+    function getPlaybackSnapshot() {
+      const now = audioCtx ? audioCtx.currentTime : 0;
+      const heardParts = [];
+      const unspokenParts = [];
+      const allParts = [];
+      for (const cl of playbackClauses) {
+        const txt = (cl.text || "").trim();
+        if (!txt) continue;
+        allParts.push(txt);
+        if (cl.startTime === null || cl.endTime === null) {
+          unspokenParts.push(txt);
+        } else if (cl.endTime <= now) {
+          heardParts.push(txt);
+        } else if (cl.startTime >= now) {
+          unspokenParts.push(txt);
+        } else {
+          const dur = Math.max(0.05, cl.endTime - cl.startTime);
+          const frac = Math.min(1, Math.max(0, (now - cl.startTime) / dur));
+          const words = txt.split(/\s+/);
+          const cut = Math.max(1, Math.min(words.length, Math.round(words.length * frac)));
+          heardParts.push(words.slice(0, cut).join(" "));
+          if (cut < words.length) unspokenParts.push(words.slice(cut).join(" "));
+        }
+      }
+      let remSec = Math.max(0, playQueueTime - now);
+      for (const ch of pausedTailChunks) remSec += ch.length / 24000.0;
+      return {
+        heard_prefix: heardParts.join(" ").trim(),
+        unspoken_remainder: unspokenParts.join(" ").trim(),
+        full_text: allParts.join(" ").trim(),
+        remaining_ms: Math.round(remSec * 1000),
+      };
+    }
+
+    function stopActiveSourcesOnly() {
       if (!audioCtx) return;
       const now = audioCtx.currentTime;
       const toStop = Array.from(activeSources);
       activeSources.clear();
-      // Fade out ONLY each currently-playing source's own GainNode (never mutes future playback!)
       for (const item of toStop) {
         try {
           item.gain.gain.cancelScheduledValues(now);
@@ -850,10 +908,70 @@
           try { item.src.stop(); } catch (__) {}
         }
       }
+    }
+
+    function pausePlaybackPreservingTail() {
+      if (!audioCtx || isPlaybackPaused) return;
+      pausedSnapshot = getPlaybackSnapshot();
+      const now = audioCtx.currentTime;
+      const saved = [];
+      for (const item of scheduledChunks) {
+        const endT = item.startTime + item.duration;
+        if (endT <= now + 0.01) continue;
+        if (item.startTime < now) {
+          const off = Math.min(item.pcm.length, Math.max(0, Math.floor((now - item.startTime) * 24000)));
+          if (item.pcm.length - off > 120) {
+            saved.push(item.pcm.slice(off));
+          }
+        } else {
+          saved.push(item.pcm);
+        }
+      }
+      scheduledChunks = [];
+      pausedTailChunks = saved.concat(pausedTailChunks);
+      stopActiveSourcesOnly();
+      playQueueTime = 0;
+      isAssistantPlaying = false;
+      isPlaybackPaused = true;
+      bargeVoiceMs = 0;
+    }
+
+    function resumePausedPlayback(addBridgeGap = false) {
+      const tail = pausedTailChunks;
+      pausedTailChunks = [];
+      isPlaybackPaused = false;
+      pausedSnapshot = null;
+      setPlaybackDuck(1.0, 0.04);
+      if (tail.length > 0) {
+        for (let i = 0; i < tail.length; i++) {
+          playPcm24k(tail[i].buffer, { fadeInMs: i === 0 ? 12 : 0 });
+        }
+        if (addBridgeGap) pendingBridgeGap = true;
+      } else if (addBridgeGap && isAssistantPlaying) {
+        pendingBridgeGap = true;
+      }
+    }
+
+    function stopAllPlayback(clearPaused = true) {
+      stopActiveSourcesOnly();
+      scheduledChunks = [];
       playQueueTime = 0;
       isAssistantPlaying = false;
       playbackEndedAt = performance.now();
       bargeVoiceMs = 0;
+      setPlaybackDuck(1.0, 0.02);
+      if (clearPaused) {
+        pausedTailChunks = [];
+        playbackClauses = [];
+        pausedSnapshot = null;
+        isPlaybackPaused = false;
+        overlapActive = false;
+        overlapSpeechMs = 0;
+        overlapSilMs = 0;
+        awaitingOverlapDecision = false;
+        pendingBridgeGap = false;
+        if (overlapDecisionTimer) { clearTimeout(overlapDecisionTimer); overlapDecisionTimer = null; }
+      }
     }
 
     async function playTestChime() {
@@ -874,9 +992,14 @@
       addLog("sys", `Played test chime (${audioCtx.state}, ${audioCtx.sampleRate} Hz)`);
     }
 
-    function playPcm24k(arrayBuffer) {
+    function playPcm24k(arrayBuffer, opts = {}) {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (!playbackGain) {
+        playbackGain = audioCtx.createGain();
+        playbackGain.gain.value = 1.0;
+        playbackGain.connect(audioCtx.destination);
       }
       if (audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
@@ -884,20 +1007,50 @@
       const byteLen = arrayBuffer.byteLength - (arrayBuffer.byteLength % 4);
       if (byteLen < 4) return;
       const pcm = new Float32Array(arrayBuffer, 0, byteLen / 4);
-      const buf = audioCtx.createBuffer(1, pcm.length, 24000);
-      buf.copyToChannel(pcm, 0);
+      const pcmCopy = new Float32Array(pcm);
+
+      // If playback is non-destructively paused for an overlap check, buffer incoming chunks cleanly!
+      if (isPlaybackPaused) {
+        pausedTailChunks.push(pcmCopy);
+        return;
+      }
+
+      if (opts.fadeInMs && opts.fadeInMs > 0) {
+        const nFade = Math.min(pcmCopy.length, Math.floor((opts.fadeInMs / 1000.0) * 24000));
+        for (let i = 0; i < nFade; i++) {
+          pcmCopy[i] *= i / Math.max(1, nFade);
+        }
+      }
+
+      const buf = audioCtx.createBuffer(1, pcmCopy.length, 24000);
+      buf.copyToChannel(pcmCopy, 0);
 
       const src = audioCtx.createBufferSource();
       const gain = audioCtx.createGain();
       gain.gain.value = 1.0;
       src.buffer = buf;
       src.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(playbackGain);
 
       const now = audioCtx.currentTime;
-      if (playQueueTime < now + 0.01) playQueueTime = now + 0.02;
+      if (playQueueTime < now + 0.01) {
+        playQueueTime = now + 0.02;
+      } else if (pendingBridgeGap) {
+        // Tiny natural breath between resumed previous reply and parallel forked continuation
+        playQueueTime += 0.18;
+        pendingBridgeGap = false;
+      }
+      const startT = playQueueTime;
+      const endT = startT + buf.duration;
       const item = { src, gain };
       activeSources.add(item);
+      scheduledChunks.push({ pcm: pcmCopy, startTime: startT, duration: buf.duration });
+      if (playbackClauses.length > 0) {
+        const curCl = playbackClauses[playbackClauses.length - 1];
+        if (curCl.startTime === null) curCl.startTime = startT;
+        curCl.endTime = endT;
+      }
+
       if (!isAssistantPlaying) {
         playbackStartedAt = performance.now();
         bargeVoiceMs = 0;
@@ -906,21 +1059,31 @@
       isAssistantPlaying = true;
       audioChunksPlayed += 1;
       telAudio.textContent = `Playing (#${audioChunksPlayed})`;
-      setVisualState("speaking", "Assistant speaking — talk anytime to barge in");
+      if (!overlapActive && !awaitingOverlapDecision) {
+        setVisualState("speaking", "Assistant speaking — talk anytime (or add a follow-up)");
+      }
       src.onended = () => {
         activeSources.delete(item);
         try { src.disconnect(); gain.disconnect(); } catch (_) {}
+        const tNow = audioCtx ? audioCtx.currentTime : 0;
+        if (scheduledChunks.length > 0) {
+          scheduledChunks = scheduledChunks.filter((c) => c.startTime + c.duration > tNow - 0.05);
+        }
         if (activeSources.size === 0) {
           isAssistantPlaying = false;
-          playbackEndedAt = performance.now();
-          bargeVoiceMs = 0;
-          bargePreRoll = [];
-          telAudio.textContent = `${Math.round(audioCtx.sampleRate / 1000)} kHz Live`;
-          if (ws && ws.readyState === 1 && !speaking) setVisualState("listening", "Listening hands-free...");
+          if (!isPlaybackPaused) {
+            playbackEndedAt = performance.now();
+            bargeVoiceMs = 0;
+            bargePreRoll = [];
+            telAudio.textContent = `${Math.round(audioCtx.sampleRate / 1000)} kHz Live`;
+            if (ws && ws.readyState === 1 && !speaking && !overlapActive && !awaitingOverlapDecision) {
+              setVisualState("listening", "Listening hands-free...");
+            }
+          }
         }
       };
-      src.start(playQueueTime);
-      playQueueTime += buf.duration;
+      src.start(startT);
+      playQueueTime = endT;
     }
 
     function downsampleTo16k(float32, srcRate) {
@@ -946,9 +1109,80 @@
       const frameMs = (inp.length / sampleRate) * 1000.0;
       const bargeThresh = currentBargeThresh();
 
-      // Adaptive full-duplex barge-in during assistant playback:
+      // While waiting (~150-350 ms) for server dual-lane overlap decision, hold mic stream cleanly
+      if (awaitingOverlapDecision) {
+        return;
+      }
+
+      // Active Dual-Lane Overlap Capture (user started speaking while assistant was playing):
+      // - Keeps playback micro-ducked for first 340 ms (so "uh-huh" never even pauses it!)
+      // - Non-destructively pauses & saves PCM tail at 340 ms (so "and also New Delhi" never misses words!)
+      // - Escalates to hard barge-in if user talks continuously > 1.9 s
+      // - On 360 ms pause, sends `overlap_end` so Gemma 4 routes BACKCHANNEL vs ADDITIVE_FORK vs INTERRUPT!
+      if (overlapActive) {
+        const pcm16 = downsampleTo16k(inp, sampleRate);
+        const ovThresh = isPlaybackPaused ? 0.011 : Math.max(0.014, playbackEchoFloor * 1.45);
+        const isOvVoice = rms > ovThresh;
+        updateViz(rms * 6.5, "listening");
+
+        if (isOvVoice) {
+          overlapSpeechMs += frameMs;
+          overlapSilMs = 0;
+          ws.send(pcm16.buffer);
+
+          if (!isPlaybackPaused && isAssistantPlaying && overlapSpeechMs >= 340) {
+            pausePlaybackPreservingTail();
+            setVisualState("listening", "Paused reply — hearing you...");
+          }
+
+          if (overlapSpeechMs >= 1900) {
+            // Long continuous speech -> escalate straight to hard barge-in (keeping all already-streamed audio!)
+            const snap = pausedSnapshot || getPlaybackSnapshot();
+            overlapActive = false;
+            overlapSpeechMs = 0;
+            overlapSilMs = 0;
+            stopAllPlayback(true);
+            ignoreIncomingAudio = true;
+            awaitingBargeAck = true;
+            ws.send(JSON.stringify({ type: "barge_in", keep_audio: true, ...snap }));
+            addLog("sys", "Interrupted playback (barge-in)");
+            speaking = true;
+            speechFrames = Math.max(1, Math.round(1900 / frameMs));
+            silenceFrames = 0;
+            inTurnPauses = 0;
+            pauseCheckInFlight = false;
+            nextCheckMs = patienceDefaults().firstCheckMs;
+            setVisualState("listening", "Interrupted — keep going...");
+          }
+        } else {
+          overlapSilMs += frameMs;
+          if (overlapSilMs <= 220) {
+            ws.send(pcm16.buffer);
+          }
+          if (overlapSilMs >= 360) {
+            const snap = pausedSnapshot || getPlaybackSnapshot();
+            overlapActive = false;
+            overlapSpeechMs = 0;
+            overlapSilMs = 0;
+            awaitingOverlapDecision = true;
+            ws.send(JSON.stringify({ type: "overlap_end", ...snap }));
+            setVisualState("listening", "Checking backchannel / parallel addition...");
+            if (overlapDecisionTimer) clearTimeout(overlapDecisionTimer);
+            overlapDecisionTimer = setTimeout(() => {
+              if (awaitingOverlapDecision) {
+                awaitingOverlapDecision = false;
+                if (isPlaybackPaused) resumePausedPlayback(false);
+                else setPlaybackDuck(1.0, 0.05);
+              }
+            }, 4000);
+          }
+        }
+        return;
+      }
+
+      // Adaptive full-duplex overlap trigger during assistant playback:
       // - 180 ms AEC onset grace (prevents speaker startup click from self-triggering)
-      // - ~85 ms sustained voice above adaptive threshold (works cleanly for -26 dB voices under Chrome AEC)
+      // - ~85 ms sustained voice above adaptive threshold -> micro-duck + overlap stream (NOT hard stop!)
       // - Captures rolling ~200 ms bargePreRoll so the user's opening words are never clipped!
       if (isAssistantPlaying) {
         const elapsedMs = performance.now() - playbackStartedAt;
@@ -957,7 +1191,6 @@
         if (bargePreRoll.length > 10) bargePreRoll.shift();
 
         if (elapsedMs <= 180) {
-          // Track speaker onset echo floor while AEC settles
           playbackEchoFloor = Math.min(0.032, Math.max(0.003, playbackEchoFloor * 0.88 + rms * 0.12));
           bargeVoiceMs = 0;
           return;
@@ -966,24 +1199,19 @@
         if (rms > bargeThresh) {
           bargeVoiceMs += frameMs;
           if (bargeVoiceMs >= 85) {
-            stopAllPlayback();
-            ignoreIncomingAudio = true;
-            awaitingBargeAck = true;
-            ws.send(JSON.stringify({ type: "barge_in" }));
-            addLog("sys", "Interrupted playback (barge-in)");
-            speaking = true;
-            speechFrames = Math.max(1, bargePreRoll.length);
-            silenceFrames = 0;
-            inTurnPauses = 0;
-            pauseCheckInFlight = false;
-            nextCheckMs = patienceDefaults().firstCheckMs;
+            const snap = getPlaybackSnapshot();
+            setPlaybackDuck(0.22, 0.035);
+            overlapActive = true;
+            overlapSpeechMs = Math.max(85, bargePreRoll.length * frameMs);
+            overlapSilMs = 0;
+            bargeVoiceMs = 0;
+            ws.send(JSON.stringify({ type: "overlap_start", ...snap }));
             for (const pr of bargePreRoll) ws.send(pr.buffer);
             bargePreRoll = [];
             preRoll = [];
-            setVisualState("listening", "Interrupted — hearing you...");
+            setVisualState("listening", "Hearing you (keeping place)...");
           }
         } else {
-          // Gently adapt echo floor on quiet frames during playback and soften decay across consonants
           playbackEchoFloor = Math.min(0.032, Math.max(0.003, playbackEchoFloor * 0.94 + rms * 0.06));
           bargeVoiceMs = Math.max(0, bargeVoiceMs - frameMs * 0.55);
         }
@@ -1161,6 +1389,44 @@
           awaitingBargeAck = false;
           return;
         }
+        if (m.type === "overlap_action") {
+          awaitingOverlapDecision = false;
+          if (overlapDecisionTimer) { clearTimeout(overlapDecisionTimer); overlapDecisionTimer = null; }
+          if (m.action === "KEEP_TALKING") {
+            if (isPlaybackPaused) resumePausedPlayback(false);
+            else setPlaybackDuck(1.0, 0.05);
+            if (m.intent === "BACKCHANNEL") {
+              telSpec.textContent = "Backchannel (kept talking)";
+            }
+            if (isAssistantPlaying) {
+              setVisualState("speaking", "Assistant speaking — talk anytime (or add a follow-up)");
+            } else {
+              setVisualState("listening", "Listening hands-free...");
+            }
+          } else if (m.action === "KEEP_TALKING_AND_FORK") {
+            telSpec.textContent = "Parallel Fork (continuing)";
+            if (isPlaybackPaused) {
+              resumePausedPlayback(true);
+            } else {
+              setPlaybackDuck(1.0, 0.04);
+              if (isAssistantPlaying) pendingBridgeGap = true;
+            }
+            addLog("sys", "Continuing current reply while fetching addition in background…");
+            if (isAssistantPlaying) {
+              setVisualState("speaking", "Finishing reply · fetching addition in background...");
+            } else {
+              setVisualState("speaking", "Fetching addition...");
+            }
+          } else {
+            // HARD_INTERRUPT: discard paused tail and let server stream the new answer
+            stopAllPlayback(true);
+            ignoreIncomingAudio = false;
+            awaitingBargeAck = false;
+            addLog("sys", "Interrupted playback (pivoting)");
+            setVisualState("speaking", "Responding...");
+          }
+          return;
+        }
         if (m.type === "ready") {
           const be = m.engine_backend || "unknown";
           const beLabel = be === "mlx" ? "Apple Silicon MLX" : (be === "cuda" ? "CUDA GPU" : "Mock Mode");
@@ -1185,7 +1451,7 @@
             const argStr = c.args && Object.keys(c.args).length ? `(${JSON.stringify(c.args)})` : "";
             return `${label}${argStr}`;
           }).join(", ");
-          addLog("tool", `Tool → ${desc}`);
+          addLog("tool", `${m.forked ? "Parallel Fork → " : "Tool → "}${desc}`);
         } else if (m.type === "tool_result") {
           addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 260)}`);
         } else if (m.type === "eot_decision") {
@@ -1207,6 +1473,11 @@
           // Drop stale in-flight clauses from an interrupted turn until server acknowledges barge-in
           if (awaitingBargeAck) return;
           ignoreIncomingAudio = false;
+          if (!isAssistantPlaying && !isPlaybackPaused) {
+            playbackClauses = [];
+          }
+          playbackClauses.push({ text: m.text || "", startTime: null, endTime: null });
+          if (playbackClauses.length > 16) playbackClauses.shift();
           addLog("asst", m.text);
         } else if (m.type === "turn_done") {
           if (typeof m.ttft_ms === "number") telTtft.textContent = `${m.ttft_ms.toFixed(0)} ms`;
@@ -1289,11 +1560,12 @@
     btnConn.onclick = start;
     btnTestAudio.onclick = playTestChime;
     btnBarge.onclick = () => {
-      stopAllPlayback();
+      const snap = pausedSnapshot || getPlaybackSnapshot();
+      stopAllPlayback(true);
       ignoreIncomingAudio = true;
       awaitingBargeAck = true;
       bargePreRoll = [];
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "barge_in" }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "barge_in", ...snap }));
       setVisualState("listening", "Stopped — listening...");
     };
     btnReset.onclick = () => {
