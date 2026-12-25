@@ -219,12 +219,26 @@ class Gemma4CudaVoiceEngine:
             self.model = self.model.to(self.device)
         self.model.eval()
 
-        # Precompute `<` / `<TOOL` ban list for hard logit masking during `[Proactive Result]` briefings!
+        # Precompute `<` / `<TOOL` / `<|tool_call>` ban list for hard logit masking during `[Proactive Result]` briefings!
         eos_cfg = getattr(self.model.config, "eos_token_id", None) or getattr(self.tokenizer, "eos_token_id", 1)
         self.eos_ids = set(eos_cfg if isinstance(eos_cfg, list) else [int(eos_cfg)])
         eot_id = self.tokenizer.convert_tokens_to_ids("<turn|>")
         if isinstance(eot_id, int) and eot_id >= 0:
             self.eos_ids.add(eot_id)
+
+        unk_id = getattr(self.tokenizer, "unk_token_id", -1)
+
+        def _ctrl_id(tok: str) -> int:
+            tid = self.tokenizer.convert_tokens_to_ids(tok)
+            if not isinstance(tid, int) or tid < 0 or tid == unk_id:
+                return -1
+            return int(tid)
+
+        self.soc_id = _ctrl_id("<|channel>")
+        self.eoc_id = _ctrl_id("<channel|>")
+        self.sotc_id = _ctrl_id("<|tool_call>")
+        self.eotc_id = _ctrl_id("<tool_call|>")
+        self.quote_id = _ctrl_id('<|"|>')
 
         ban_ids: List[int] = []
         try:
@@ -233,6 +247,8 @@ class Gemma4CudaVoiceEngine:
                     ban_ids.append(int(tid))
         except Exception:
             pass
+        if self.sotc_id >= 0:
+            ban_ids.append(self.sotc_id)
         self._tool_ban_ids = torch.tensor(sorted(set(ban_ids)), dtype=torch.long, device=self.device) if ban_ids else None
         self.load_time_s = time.monotonic() - t0
         vram_gb = torch.cuda.memory_allocated() / 1e9 if self.device.type == "cuda" else 0.0
@@ -307,7 +323,11 @@ class Gemma4CudaVoiceEngine:
         inputs = {k: (v.to(self.device) if hasattr(v, "to") else v) for k, v in inputs.items()}
 
         generated_ids: List[int] = []
+        visible_ids: List[int] = []
         decoded_so_far = ""
+        in_thought = False
+        in_native_call = False
+        native_call_ids: List[int] = []
         ttft_ms = 0.0
         t_dec0 = t0
 
@@ -323,8 +343,8 @@ class Gemma4CudaVoiceEngine:
                     break
                 eff_temp = temperature
                 eff_rep = repetition_penalty
-                if tool_temperature is not None and decoded_so_far:
-                    if decoded_so_far.rfind("<") > decoded_so_far.rfind(">"):
+                if tool_temperature is not None and (in_native_call or decoded_so_far):
+                    if in_native_call or (decoded_so_far.rfind("<") > decoded_so_far.rfind(">")):
                         eff_temp = float(tool_temperature)
                         eff_rep = 1.0
 
@@ -333,16 +353,49 @@ class Gemma4CudaVoiceEngine:
                     temperature=eff_temp,
                     top_p=top_p,
                     repetition_penalty=eff_rep,
-                    recent_ids=generated_ids,
+                    recent_ids=visible_ids,
                     forbid_tool_tags=forbid_tool_tags,
                 )
                 if tok_id in self.eos_ids:
                     break
 
                 generated_ids.append(tok_id)
-                full_dec = self.tokenizer.decode(generated_ids, skip_special_tokens=True)
-                piece = full_dec[len(decoded_so_far) :]
-                decoded_so_far = full_dec
+                piece = ""
+                if self.soc_id >= 0 and tok_id == self.soc_id:
+                    in_thought = True
+                elif self.eoc_id >= 0 and tok_id == self.eoc_id:
+                    in_thought = False
+                elif in_thought:
+                    pass
+                elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                    in_native_call = True
+                    native_call_ids = []
+                elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                    in_native_call = False
+                    parts: List[str] = []
+                    chunk: List[int] = []
+                    for ntid in native_call_ids:
+                        if self.quote_id >= 0 and ntid == self.quote_id:
+                            if chunk:
+                                parts.append(self.tokenizer.decode(chunk, skip_special_tokens=True))
+                                chunk.clear()
+                            parts.append('"')
+                        else:
+                            chunk.append(int(ntid))
+                    if chunk:
+                        parts.append(self.tokenizer.decode(chunk, skip_special_tokens=True))
+                    raw_nc = "".join(parts).strip()
+                    if raw_nc:
+                        piece = f"<|tool_call>{raw_nc}<tool_call|>"
+                    native_call_ids = []
+                elif in_native_call:
+                    native_call_ids.append(tok_id)
+                else:
+                    visible_ids.append(tok_id)
+                    full_dec = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
+                    piece = full_dec[len(decoded_so_far) :]
+                    decoded_so_far = full_dec
+
                 if piece:
                     yield CudaTokenStep(token_id=tok_id, text_piece=piece)
 

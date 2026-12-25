@@ -1832,6 +1832,17 @@ class StreamingGemma4VoiceEngine:
             piece = ""
         elif draft.in_thought:
             piece = ""
+        elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+            draft.in_native_call = True
+            draft.native_call_ids = []
+            piece = ""
+        elif self.eotc_id >= 0 and tok_id == self.eotc_id and draft.in_native_call:
+            draft.in_native_call = False
+            piece = self._convert_native_tool_call_tokens(draft.native_call_ids)
+            draft.native_call_ids = []
+        elif draft.in_native_call:
+            draft.native_call_ids.append(tok_id)
+            piece = ""
         else:
             draft.visible_ids.append(tok_id)
             full_str = self.tokenizer.decode(draft.visible_ids, skip_special_tokens=True)
@@ -1939,6 +1950,8 @@ class StreamingGemma4VoiceEngine:
         )
         cur_logits = logits
         in_thought = False
+        in_native_call = False
+        native_call_ids: List[int] = []
         visible_ids: List[int] = []
         decoded_so_far = ""
 
@@ -1994,6 +2007,17 @@ class StreamingGemma4VoiceEngine:
                 piece = ""
             elif in_thought:
                 piece = ""
+            elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                in_native_call = True
+                native_call_ids = []
+                piece = ""
+            elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                in_native_call = False
+                piece = self._convert_native_tool_call_tokens(native_call_ids)
+                native_call_ids = []
+            elif in_native_call:
+                native_call_ids.append(tok_id)
+                piece = ""
             else:
                 visible_ids.append(tok_id)
                 full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
@@ -2013,6 +2037,8 @@ class StreamingGemma4VoiceEngine:
 
         draft.last_logits = cur_logits
         draft.in_thought = in_thought
+        draft.in_native_call = in_native_call
+        draft.native_call_ids = list(native_call_ids)
         draft.visible_ids = list(visible_ids)
         draft.decoded_so_far = decoded_so_far
 
@@ -2099,6 +2125,8 @@ class StreamingGemma4VoiceEngine:
             visible_ids = list(draft.visible_ids)
             decoded_so_far = draft.decoded_so_far
             in_thought = draft.in_thought
+            in_native_call = draft.in_native_call
+            native_call_ids = list(draft.native_call_ids)
             finished_naturally = draft.finished_eos
             ttft_ms = (time.monotonic() - t_end_speech) * 1000.0
 
@@ -2147,6 +2175,17 @@ class StreamingGemma4VoiceEngine:
                         in_thought = False
                         piece = ""
                     elif in_thought:
+                        piece = ""
+                    elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                        in_native_call = True
+                        native_call_ids = []
+                        piece = ""
+                    elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                        in_native_call = False
+                        piece = self._convert_native_tool_call_tokens(native_call_ids)
+                        native_call_ids = []
+                    elif in_native_call:
+                        native_call_ids.append(tok_id)
                         piece = ""
                     else:
                         visible_ids.append(tok_id)

@@ -445,3 +445,91 @@ def test_parser_intercepts_gemma4_native_call_syntax_without_leaking_to_tts() ->
     c2, m2 = p2.feed("I can call you back tomorrow. ")
     assert m2 == []
     assert c2 == ["I can call you back tomorrow."]
+
+
+def test_ws_voice_config_toggle_does_not_wipe_conversation(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    import cloud.server as srv
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    reset_calls = []
+    with TestClient(srv.app) as client:
+        orig_create = srv.STATE.engine.create_session
+
+        def _patched_create(*args, **kwargs):
+            sess = orig_create(*args, **kwargs)
+            orig_reset = sess.reset
+
+            def _spy_reset(*ra, **rkw):
+                reset_calls.append((ra, rkw))
+                return orig_reset(*ra, **rkw)
+
+            sess.reset = _spy_reset  # type: ignore[method-assign]
+            return sess
+
+        monkeypatch.setattr(srv.STATE.engine, "create_session", _patched_create)
+
+        with client.websocket_connect("/ws/voice") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            # Toggling tts / show_heard with unchanged lang must NOT call session.reset()
+            ws.send_json({"type": "config", "tts": False, "show_heard": False, "lang": "auto"})
+            ack = ws.receive_json()
+            assert ack["type"] == "config_ack"
+            assert ack["show_heard"] is False
+            assert len(reset_calls) == 0
+
+            # Changing lang DOES reset system prompt cleanly
+            ws.send_json({"type": "config", "lang": "hi"})
+            ack2 = ws.receive_json()
+            assert ack2["type"] == "config_ack"
+            assert ack2["lang"] == "hi"
+            assert len(reset_calls) == 1
+
+
+def test_realtime_ws_delivers_async_tool_result_proactively(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    import cloud.server as srv
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    with TestClient(srv.app) as client:
+        orig_build = srv.STATE.build_session_tools
+
+        def _fast_tools(*args, **kwargs):
+            mgr, info, fast_sec = orig_build(*args, **kwargs)
+            mgr.register_tool(
+                "check_weather",
+                lambda a, ev, cb=None: {"location": a.get("location", "Chennai"), "temp_c": 31, "summary": "Sunny"},
+                description="Fast mock weather",
+            )
+            return mgr, info, fast_sec
+
+        monkeypatch.setattr(srv.STATE, "build_session_tools", _fast_tools)
+
+        with client.websocket_connect("/v1/realtime") as ws:
+            assert ws.receive_json()["type"] == "session.created"
+            ws.send_json(
+                {
+                    "type": "conversation.item.create",
+                    "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check weather"}]},
+                }
+            )
+            assert ws.receive_json()["type"] == "conversation.item.created"
+            ws.send_json({"type": "response.create"})
+
+            done_responses = []
+            seen_fn_call = False
+            for _ in range(30):
+                ev = ws.receive_json()
+                if ev["type"] == "response.function_call_arguments.done":
+                    seen_fn_call = True
+                if ev["type"] == "response.done":
+                    done_responses.append(ev["response"])
+                    if len(done_responses) >= 2:
+                        break
+            assert seen_fn_call is True
+            assert len(done_responses) >= 2
+            assert any("resp_tool_" in r["id"] for r in done_responses)

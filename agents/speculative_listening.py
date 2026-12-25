@@ -45,6 +45,8 @@ class SpeculativeDraft:
     # Logits after the last drafted token (for seamless continuation when Fast Path A commits!)
     last_logits: Optional[object] = None
     in_thought: bool = False
+    in_native_call: bool = False
+    native_call_ids: List[int] = field(default_factory=list)
     visible_ids: List[int] = field(default_factory=list)
     decoded_so_far: str = ""
     # Exact token probabilities used when drafting under temperature > 0

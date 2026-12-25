@@ -90,6 +90,9 @@ class Gemma4MlxSession:
                 if self.engine._current_session_id != self.session_id:
                     eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
+                elif getattr(eng, "kv_seq_len", 0) > 10000:
+                    print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
+                    eng.reset_conversation()
 
                 # Feed in 160 ms streaming chunks so causal Conformer matches live duplex mode
                 eng.begin_user_audio_turn(prefix_text=prefix_text)
@@ -133,6 +136,15 @@ class Gemma4MlxSession:
                         out_q.put(("step", MlxTokenStep(token_id=tok_id, text_piece=str(piece))))
                 except StopIteration as stop:
                     stats = stop.value or {}
+                # If user barged in mid-reply, cleanly close the interrupted `<|turn>model\n` turn so
+                # the next user turn is NEVER concatenated inside an unclosed model turn!
+                if (
+                    cancel_event is not None
+                    and cancel_event.is_set()
+                    and not stats.get("finished_naturally", False)
+                    and hasattr(eng, "_model_close_ids")
+                ):
+                    eng.prefill_text_ids_fast(eng._model_close_ids)
                 out_q.put(("done", stats))
             except Exception as exc:
                 out_q.put(("error", exc))
@@ -169,6 +181,9 @@ class Gemma4MlxSession:
                 if self.engine._current_session_id != self.session_id:
                     eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
+                elif getattr(eng, "kv_seq_len", 0) > 10000:
+                    print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
+                    eng.reset_conversation()
 
                 gen = eng.stream_reply_from_text_turn(
                     str(text),
@@ -188,6 +203,15 @@ class Gemma4MlxSession:
                         out_q.put(("step", MlxTokenStep(token_id=tok_id, text_piece=str(piece))))
                 except StopIteration as stop:
                     stats = stop.value or {}
+                # If user barged in mid-reply, cleanly close the interrupted `<|turn>model\n` turn so
+                # the next user turn is NEVER concatenated inside an unclosed model turn!
+                if (
+                    cancel_event is not None
+                    and cancel_event.is_set()
+                    and not stats.get("finished_naturally", False)
+                    and hasattr(eng, "_model_close_ids")
+                ):
+                    eng.prefill_text_ids_fast(eng._model_close_ids)
                 out_q.put(("done", stats))
             except Exception as exc:
                 out_q.put(("error", exc))

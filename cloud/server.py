@@ -942,6 +942,8 @@ async def ws_voice(ws: WebSocket) -> None:
                 await ws.send_json({"type": "error", "message": payload})
                 break
 
+    turn_run_lock = asyncio.Lock()
+
     async def _proactive_result_pump() -> None:
         """Listen for async tool completions and stream natural briefings back over WebSocket."""
         try:
@@ -958,64 +960,70 @@ async def ws_voice(ws: WebSocket) -> None:
                     await ws.send_json({"type": "tool_result", "id": n_id, "tool": n_name, "payload": n_pay})
                     p_obj = format_tool_payload_for_voice_llm(n_name, n_pay)
                     lines.append(f"[TOOL_RESULT id={n_id} source={n_name}] {json.dumps(p_obj, ensure_ascii=False)}")
-                res_msg = "\n".join(lines)
+                directive = vt.build_proactive_style_cue(forced_lang=session_lang)
+                res_msg = "\n".join(lines) + ("\n" + directive if directive else "")
 
-                cancel_ev.clear()
-                ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+                async with turn_run_lock:
+                    cancel_ev.clear()
+                    ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
 
-                def _brief_worker() -> None:
-                    try:
-                        parser = ToolAwareClauseParser()
-                        sr: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
-                        gen = session.stream_text_turn(
-                            res_msg,
-                            max_tokens=140,
-                            temperature=0.50,
-                            top_p=0.90,
-                            repetition_penalty=1.06,
-                            forbid_tool_tags=True,  # Hard logit guard -> 0% tool loops!
-                            cancel_event=cancel_ev,
-                        )
+                    def _brief_worker() -> None:
                         try:
-                            while True:
-                                step = next(gen)
-                                cl, _ = parser.feed(step.text_piece)
-                                for c in cl:
-                                    loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
-                        except StopIteration as stop:
-                            sr = stop.value or sr
-                        cl_f, _ = parser.flush()
-                        for c in cl_f:
-                            loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
-                        loop.call_soon_threadsafe(ev_q.put_nowait, ("done", sr))
-                    except Exception as exc:
-                        loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+                            parser = ToolAwareClauseParser()
+                            sr: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
+                            gen = session.stream_text_turn(
+                                res_msg,
+                                max_tokens=140,
+                                temperature=0.50,
+                                top_p=0.90,
+                                repetition_penalty=1.06,
+                                forbid_tool_tags=True,  # Hard logit guard -> 0% tool loops!
+                                cancel_event=cancel_ev,
+                            )
+                            try:
+                                while True:
+                                    step = next(gen)
+                                    cl, _ = parser.feed(step.text_piece)
+                                    for c in cl:
+                                        loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
+                            except StopIteration as stop:
+                                sr = stop.value or sr
+                            cl_f, _ = parser.flush()
+                            for c in cl_f:
+                                loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", (c, sr)))
+                            loop.call_soon_threadsafe(ev_q.put_nowait, ("done", sr))
+                        except Exception as exc:
+                            loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
 
-                threading.Thread(target=_brief_worker, daemon=True).start()
-                while True:
-                    kind, pl = await ev_q.get()
-                    if kind == "clause":
-                        await _speak_and_send(pl[0], pl[1])
-                    elif kind == "done":
-                        await ws.send_json(
-                            {
-                                "type": "turn_done",
-                                "proactive": True,
-                                "text": pl.get("text", ""),
-                                "ttft_ms": pl.get("ttft_ms", 0.0),
-                                "tok_s": pl.get("decode_tok_per_sec", 0.0),
-                            }
-                        )
-                        break
-                    elif kind == "error":
-                        await ws.send_json({"type": "error", "message": pl})
-                        break
+                    threading.Thread(target=_brief_worker, daemon=True).start()
+                    while True:
+                        kind, pl = await ev_q.get()
+                        if kind == "clause":
+                            await _speak_and_send(pl[0], pl[1])
+                        elif kind == "done":
+                            if pl.get("text"):
+                                vt.record_reply(str(pl["text"]))
+                            await ws.send_json(
+                                {
+                                    "type": "turn_done",
+                                    "proactive": True,
+                                    "text": pl.get("text", ""),
+                                    "ttft_ms": pl.get("ttft_ms", 0.0),
+                                    "tok_s": pl.get("decode_tok_per_sec", 0.0),
+                                }
+                            )
+                            break
+                        elif kind == "error":
+                            await ws.send_json({"type": "error", "message": pl})
+                            break
         except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            print(f"[CloudServer] Proactive pump error: {exc}", flush=True)
             return
 
     pump_task = asyncio.create_task(_proactive_result_pump())
     active_turn_task: Optional[asyncio.Task[Any]] = None
-    turn_run_lock = asyncio.Lock()
 
     async def _cancel_active_turn() -> None:
         nonlocal active_turn_task
@@ -1155,12 +1163,16 @@ async def ws_voice(ws: WebSocket) -> None:
                     if txt:
                         await _launch_turn(text_in=txt)
                 elif mtype == "config":
+                    needs_reset = False
                     if "tts" in data:
                         tts_enabled = bool(data["tts"]) and (getattr(STATE.tts, "backend", "none") != "none")
                     if "show_heard" in data:
                         show_heard = bool(data["show_heard"])
                     if "lang" in data:
-                        session_lang = str(data["lang"])
+                        new_lang = str(data["lang"])
+                        if new_lang != session_lang:
+                            session_lang = new_lang
+                            needs_reset = True
                     cfg_req = data.get("config_path") or data.get("profile")
                     if cfg_req:
                         p_cfg = _resolve_profile_config_path(str(cfg_req))
@@ -1179,22 +1191,25 @@ async def ws_voice(ws: WebSocket) -> None:
                             )
                             if "tts" not in data:
                                 tts_enabled = bool(bundle.default_tts) and (getattr(STATE.tts, "backend", "none") != "none")
-                    wm_sec = wm.render_prompt_context(session_state=session_state) if wm is not None else ""
-                    sys_prompt = build_v10_compact_prompt(
-                        lang=session_lang,
-                        custom_tools_section=fast_sec,
-                        persona_hint=bundle.persona_hint,
-                        enable_escalation=bundle.escalation.enabled,
-                        world_model_section=wm_sec,
-                    )
-                    await _cancel_active_turn()
-                    session.reset(system_prompt=sys_prompt)
+                            needs_reset = True
+                    if needs_reset:
+                        wm_sec = wm.render_prompt_context(session_state=session_state) if wm is not None else ""
+                        sys_prompt = build_v10_compact_prompt(
+                            lang=session_lang,
+                            custom_tools_section=fast_sec,
+                            persona_hint=bundle.persona_hint,
+                            enable_escalation=bundle.escalation.enabled,
+                            world_model_section=wm_sec,
+                        )
+                        await _cancel_active_turn()
+                        session.reset(system_prompt=sys_prompt)
                     await ws.send_json(
                         {
                             "type": "config_ack",
                             "profile": bundle.profile,
                             "lang": session_lang,
                             "tts": tts_enabled,
+                            "show_heard": show_heard,
                             "tools": t_info["active_tools"],
                             "world_model_rules": _wm_rules_snapshot(),
                         }
@@ -1276,6 +1291,8 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
     pending_text: Optional[str] = None
     cancel_ev = threading.Event()
     ws_send_lock = asyncio.Lock()
+    resp_run_lock = asyncio.Lock()
+    rt_vt = DialogueVarietyTracker()
     active_resp_task: Optional[asyncio.Task[Any]] = None
 
     # Optional server-side ONNX Silero VAD state (activated via `turn_detection.type == "server_vad"`)
@@ -1329,122 +1346,158 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
         *,
         audio_pcm: Optional[np.ndarray] = None,
         txt_in: Optional[str] = None,
+        forbid_tool_tags: bool = False,
     ) -> None:
-        cancel_ev.clear()
-        await _send_json({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
-        if audio_pcm is None and not txt_in:
-            await _send_json(
-                {"type": "response.done", "response": {"id": resp_id, "status": "completed", "output_text": ""}}
-            )
-            return
-
-        ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
-
-        def _gen_worker() -> None:
-            try:
-                next_meta: Optional[str] = None
-                all_spoken: List[str] = []
-                last_stats: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
-
-                for hop in range(3):
-                    if cancel_ev.is_set():
-                        break
-                    parser = ToolAwareClauseParser()
-                    hop_meta: List[Tuple[str, Dict[str, Any]]] = []
-                    if hop == 0 and audio_pcm is not None:
-                        gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
-                    else:
-                        msg = next_meta if hop > 0 else str(txt_in or "")
-                        gen = session.stream_text_turn(msg, tool_temperature=0.15, cancel_event=cancel_ev)
-
-                    try:
-                        while True:
-                            step = next(gen)
-                            clauses, cmds = parser.feed(step.text_piece)
-                            if cmds:
-                                m_res, _did_a = _dispatch_cmds_cloud(
-                                    cmds,
-                                    task_mgr,
-                                    world_model=wm,
-                                    session_state=session_state,
-                                    applied_rules_by_tool=applied_rules_by_tool,
-                                )
-                                hop_meta.extend(m_res)
-                                loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", cmds))
-                            for c in clauses:
-                                all_spoken.append(c)
-                                loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
-                    except StopIteration as stop:
-                        last_stats = stop.value or last_stats
-
-                    if cancel_ev.is_set():
-                        break
-                    rem_clauses, rem_cmds = parser.flush()
-                    if rem_cmds:
-                        m_res, _did_a = _dispatch_cmds_cloud(
-                            rem_cmds,
-                            task_mgr,
-                            world_model=wm,
-                            session_state=session_state,
-                            applied_rules_by_tool=applied_rules_by_tool,
-                        )
-                        hop_meta.extend(m_res)
-                        loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", rem_cmds))
-                    for c in rem_clauses:
-                        all_spoken.append(c)
-                        loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
-
-                    if not hop_meta:
-                        break
-                    lines = [
-                        f"[TOOL_RESULT source={n}] {json.dumps(format_tool_payload_for_voice_llm(n, p), ensure_ascii=False)}"
-                        for n, p in hop_meta
-                    ]
-                    next_meta = "\n".join(lines)
-
-                final_txt = " ".join(all_spoken).strip() or str(last_stats.get("text") or "").strip()
-                loop.call_soon_threadsafe(
-                    ev_q.put_nowait,
-                    ("done", {"text": final_txt, "stats": last_stats, "cancelled": cancel_ev.is_set()}),
+        async with resp_run_lock:
+            cancel_ev.clear()
+            await _send_json({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
+            if audio_pcm is None and not txt_in:
+                await _send_json(
+                    {"type": "response.done", "response": {"id": resp_id, "status": "completed", "output_text": ""}}
                 )
-            except Exception as exc:
-                loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+                return
 
-        threading.Thread(target=_gen_worker, daemon=True).start()
-        while True:
-            kind, payload = await ev_q.get()
-            if kind == "tool_calls":
-                for cmd in payload:
+            ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+
+            def _gen_worker() -> None:
+                try:
+                    next_meta: Optional[str] = None
+                    all_spoken: List[str] = []
+                    last_stats: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
+
+                    for hop in range(3):
+                        if cancel_ev.is_set():
+                            break
+                        parser = ToolAwareClauseParser()
+                        hop_meta: List[Tuple[str, Dict[str, Any]]] = []
+                        if hop == 0 and audio_pcm is not None:
+                            gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
+                        else:
+                            msg = next_meta if hop > 0 else str(txt_in or "")
+                            gen = session.stream_text_turn(
+                                msg,
+                                tool_temperature=None if forbid_tool_tags else 0.15,
+                                forbid_tool_tags=forbid_tool_tags,
+                                cancel_event=cancel_ev,
+                            )
+
+                        try:
+                            while True:
+                                step = next(gen)
+                                clauses, cmds = parser.feed(step.text_piece)
+                                if cmds and not forbid_tool_tags:
+                                    calls_out: List[Dict[str, Any]] = []
+                                    m_res, _did_a = _dispatch_cmds_cloud(
+                                        cmds,
+                                        task_mgr,
+                                        world_model=wm,
+                                        session_state=session_state,
+                                        applied_rules_by_tool=applied_rules_by_tool,
+                                        dispatched_calls=calls_out,
+                                    )
+                                    hop_meta.extend(m_res)
+                                    loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", calls_out or cmds))
+                                for c in clauses:
+                                    all_spoken.append(c)
+                                    loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
+                        except StopIteration as stop:
+                            last_stats = stop.value or last_stats
+
+                        if cancel_ev.is_set():
+                            break
+                        rem_clauses, rem_cmds = parser.flush()
+                        if rem_cmds and not forbid_tool_tags:
+                            calls_out_f: List[Dict[str, Any]] = []
+                            m_res, _did_a = _dispatch_cmds_cloud(
+                                rem_cmds,
+                                task_mgr,
+                                world_model=wm,
+                                session_state=session_state,
+                                applied_rules_by_tool=applied_rules_by_tool,
+                                dispatched_calls=calls_out_f,
+                            )
+                            hop_meta.extend(m_res)
+                            loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", calls_out_f or rem_cmds))
+                        for c in rem_clauses:
+                            all_spoken.append(c)
+                            loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
+
+                        if not hop_meta or forbid_tool_tags:
+                            break
+                        lines = [
+                            f"[TOOL_RESULT source={n}] {json.dumps(format_tool_payload_for_voice_llm(n, p), ensure_ascii=False)}"
+                            for n, p in hop_meta
+                        ]
+                        next_meta = "\n".join(lines)
+
+                    final_txt = " ".join(all_spoken).strip() or str(last_stats.get("text") or "").strip()
+                    loop.call_soon_threadsafe(
+                        ev_q.put_nowait,
+                        ("done", {"text": final_txt, "stats": last_stats, "cancelled": cancel_ev.is_set()}),
+                    )
+                except Exception as exc:
+                    loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+
+            threading.Thread(target=_gen_worker, daemon=True).start()
+            while True:
+                kind, payload = await ev_q.get()
+                if kind == "tool_calls":
+                    for cmd in payload:
+                        await _send_json(
+                            {
+                                "type": "response.function_call_arguments.done",
+                                "response_id": resp_id,
+                                "name": cmd.get("name", ""),
+                                "arguments": json.dumps(cmd.get("args") or {}, ensure_ascii=False),
+                            }
+                        )
+                elif kind == "clause":
+                    if not cancel_ev.is_set():
+                        await _send_json({"type": "response.text.delta", "response_id": resp_id, "delta": payload})
+                        await _stream_tts_clause(resp_id, payload)
+                elif kind == "done":
+                    status = "cancelled" if payload.get("cancelled") else "completed"
                     await _send_json(
                         {
-                            "type": "response.function_call_arguments.done",
-                            "response_id": resp_id,
-                            "name": cmd.get("name", ""),
-                            "arguments": json.dumps(cmd.get("args") or {}, ensure_ascii=False),
+                            "type": "response.done",
+                            "response": {
+                                "id": resp_id,
+                                "status": status,
+                                "output_text": payload.get("text", ""),
+                                "ttft_ms": float((payload.get("stats") or {}).get("ttft_ms", 0.0)),
+                                "tok_s": float((payload.get("stats") or {}).get("decode_tok_per_sec", 0.0)),
+                            },
                         }
                     )
-            elif kind == "clause":
-                if not cancel_ev.is_set():
-                    await _send_json({"type": "response.text.delta", "response_id": resp_id, "delta": payload})
-                    await _stream_tts_clause(resp_id, payload)
-            elif kind == "done":
-                status = "cancelled" if payload.get("cancelled") else "completed"
-                await _send_json(
-                    {
-                        "type": "response.done",
-                        "response": {
-                            "id": resp_id,
-                            "status": status,
-                            "output_text": payload.get("text", ""),
-                            "ttft_ms": float((payload.get("stats") or {}).get("ttft_ms", 0.0)),
-                            "tok_s": float((payload.get("stats") or {}).get("decode_tok_per_sec", 0.0)),
-                        },
-                    }
-                )
-                break
-            elif kind == "error":
-                await _send_json({"type": "error", "error": {"message": payload}})
-                break
+                    break
+                elif kind == "error":
+                    await _send_json({"type": "error", "error": {"message": payload}})
+                    break
+
+    async def _realtime_result_pump() -> None:
+        """Deliver async background tool completions over `/v1/realtime` as proactive responses."""
+        try:
+            while True:
+                tid, tname, payload = await result_q.get()
+                notes = [(tid, tname, payload)]
+                await asyncio.sleep(0.08)
+                while not result_q.empty():
+                    notes.append(result_q.get_nowait())
+                lines = []
+                for n_id, n_name, n_pay in notes:
+                    p_obj = format_tool_payload_for_voice_llm(n_name, n_pay)
+                    lines.append(f"[TOOL_RESULT id={n_id} source={n_name}] {json.dumps(p_obj, ensure_ascii=False)}")
+                directive = rt_vt.build_proactive_style_cue(forced_lang="auto")
+                res_msg = "\n".join(lines) + ("\n" + directive if directive else "")
+                rid = f"resp_tool_{uuid.uuid4().hex[:8]}"
+                await _run_streaming_response(rid, txt_in=res_msg, forbid_tool_tags=True)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            print(f"[CloudServer] Realtime pump error: {exc}", flush=True)
+            return
+
+    rt_pump_task = asyncio.create_task(_realtime_result_pump())
 
     async def _cancel_active_resp() -> None:
         nonlocal active_resp_task
@@ -1597,4 +1650,5 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
         cancel_ev.set()
         if active_resp_task is not None and not active_resp_task.done():
             active_resp_task.cancel()
+        rt_pump_task.cancel()
         STATE.active_sessions = max(0, STATE.active_sessions - 1)
