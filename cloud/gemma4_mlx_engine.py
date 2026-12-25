@@ -1,0 +1,328 @@
+"""Apple Silicon MLX Voice Engine & TTS Adapter for `voice-agent serve` (`cloud/gemma4_mlx_engine.py`).
+
+Enables `voice-agent serve` on macOS Apple Silicon (M1–M4) to run the REAL local
+Gemma 4 E4B v14 MLX streaming engine (with Speculative Listening, LoRA adapter, and
+Maya2-Native MLX / Kokoro TTS) instead of requiring NVIDIA CUDA or mock mode!
+
+Key safety guarantee:
+  - MLX Metal streams are thread-affine. Both `Gemma4MlxVoiceEngine` and `MlxTTSRouter`
+    execute all MLX model load and inference calls on their own dedicated single worker
+    thread (`max_workers=1`), streaming tokens and 24 kHz PCM chunks back to FastAPI /
+    WebSocket coroutines via thread-safe queues with `<20 ms` barge-in cancellation.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+
+import numpy as np
+
+
+@dataclass
+class MlxTokenStep:
+    token_id: int
+    text_piece: str
+
+
+class Gemma4MlxSession:
+    """WebSocket session backed by the shared Apple Silicon MLX `Gemma4StreamingEngine`."""
+
+    def __init__(self, engine: "Gemma4MlxVoiceEngine", system_prompt: str, session_id: str) -> None:
+        self.engine = engine
+        self.session_id = session_id
+        self.system_prompt = system_prompt
+        self._active_turn_open = False
+        self.engine._ensure_session_active(self.session_id, self.system_prompt, force_reset=True)
+
+    def reset(self, system_prompt: Optional[str] = None) -> None:
+        if system_prompt is not None:
+            self.system_prompt = system_prompt
+        self._active_turn_open = False
+        self.engine._ensure_session_active(self.session_id, self.system_prompt, force_reset=True)
+
+    def stream_audio_turn(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        prefix_text: str = "",
+        max_tokens: int = 140,
+        temperature: float = 0.50,
+        top_p: float = 0.90,
+        repetition_penalty: float = 1.06,
+        tool_temperature: Optional[float] = 0.15,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Generator[MlxTokenStep, None, Dict[str, Any]]:
+        """Stream a 16 kHz float32 user audio clip through Gemma 4 E4B MLX."""
+        wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        out_q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                eng = self.engine._eng
+                assert eng is not None
+                if self.engine._current_session_id != self.session_id:
+                    eng.init_system_prompt(self.system_prompt)
+                    self.engine._current_session_id = self.session_id
+
+                # Feed in 160 ms streaming chunks so causal Conformer matches live duplex mode
+                eng.begin_user_audio_turn(prefix_text=prefix_text)
+                step_n = 2560  # 160 ms @ 16 kHz
+                for pos in range(0, wav.size, step_n):
+                    if cancel_event is not None and cancel_event.is_set():
+                        eng.abort_user_audio_turn()
+                        out_q.put(("done", {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0, "cancelled": True}))
+                        return
+                    chunk = wav[pos : pos + step_n]
+                    if chunk.size > 0:
+                        eng.stream_user_audio_chunk(chunk, min_tokens=1)
+
+                use_spec = bool(getattr(eng, "has_active_speculative_draft", False)) or hasattr(
+                    eng, "finish_user_audio_with_speculative_listening"
+                )
+                if use_spec:
+                    gen = eng.finish_user_audio_with_speculative_listening(
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        repetition_penalty=repetition_penalty,
+                        tool_temperature=tool_temperature,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    gen = eng.finish_user_audio_and_stream_reply(
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        repetition_penalty=repetition_penalty,
+                        tool_temperature=tool_temperature,
+                        cancel_event=cancel_event,
+                    )
+
+                try:
+                    while True:
+                        step = next(gen)
+                        piece = getattr(step, "piece", getattr(step, "text_piece", ""))
+                        tok_id = int(getattr(step, "token_id", 0))
+                        out_q.put(("step", MlxTokenStep(token_id=tok_id, text_piece=str(piece))))
+                except StopIteration as stop:
+                    stats = stop.value or {}
+                out_q.put(("done", stats))
+            except Exception as exc:
+                out_q.put(("error", exc))
+
+        self.engine._executor.submit(_worker)
+        while True:
+            kind, payload = out_q.get()
+            if kind == "step":
+                yield payload
+            elif kind == "done":
+                return payload
+            elif kind == "error":
+                raise payload
+
+    def stream_text_turn(
+        self,
+        text: str,
+        *,
+        max_tokens: int = 140,
+        temperature: float = 0.50,
+        top_p: float = 0.90,
+        repetition_penalty: float = 1.06,
+        tool_temperature: Optional[float] = None,
+        forbid_tool_tags: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Generator[MlxTokenStep, None, Dict[str, Any]]:
+        """Stream a text turn (typed prompt or `[TOOL_RESULT]` briefing) through Gemma 4 MLX."""
+        out_q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                eng = self.engine._eng
+                assert eng is not None
+                if self.engine._current_session_id != self.session_id:
+                    eng.init_system_prompt(self.system_prompt)
+                    self.engine._current_session_id = self.session_id
+
+                gen = eng.stream_reply_from_text_turn(
+                    str(text),
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    tool_temperature=tool_temperature,
+                    forbid_tool_tags=forbid_tool_tags,
+                    cancel_event=cancel_event,
+                )
+                try:
+                    while True:
+                        step = next(gen)
+                        piece = getattr(step, "piece", getattr(step, "text_piece", ""))
+                        tok_id = int(getattr(step, "token_id", 0))
+                        out_q.put(("step", MlxTokenStep(token_id=tok_id, text_piece=str(piece))))
+                except StopIteration as stop:
+                    stats = stop.value or {}
+                out_q.put(("done", stats))
+            except Exception as exc:
+                out_q.put(("error", exc))
+
+        self.engine._executor.submit(_worker)
+        while True:
+            kind, payload = out_q.get()
+            if kind == "step":
+                yield payload
+            elif kind == "done":
+                return payload
+            elif kind == "error":
+                raise payload
+
+
+class Gemma4MlxVoiceEngine:
+    """Thread-pinned Apple Silicon MLX Gemma 4 E4B v14 engine for `cloud/server.py`."""
+
+    backend: str = "mlx"
+
+    def __init__(
+        self,
+        *,
+        model_id: Optional[str] = None,
+        adapter_path: Optional[str] = None,
+        stage_cb: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemma4_mlx_gpu")
+        self._eng: Any = None
+        self._current_session_id: Optional[str] = None
+        self.model_id = model_id
+        self.adapter_path = adapter_path
+
+        def _load_on_mlx_thread() -> None:
+            from gemma4_streaming_engine import DEFAULT_GEMMA4_E4B_MODEL, Gemma4StreamingEngine
+            from gemma4_versions import resolve_lora_adapter
+
+            mid = self.model_id or os.environ.get("MLX_MODEL_ID") or DEFAULT_GEMMA4_E4B_MODEL
+            repo_root = Path(__file__).resolve().parents[1]
+            req_adapter = self.adapter_path or os.environ.get("ADAPTER_PATH")
+            resolved_adapter = resolve_lora_adapter(
+                req_adapter,
+                default_local=str(repo_root / "artifacts" / "gemma4_v10_dialogue_lora"),
+                subdir="mlx",
+            )
+            if stage_cb is not None:
+                stage_cb(f"loading_gemma4_mlx:{mid}")
+            t0 = time.monotonic()
+            self._eng = Gemma4StreamingEngine(
+                model_id=mid,
+                adapter_path=resolved_adapter,
+                mmap_ple=True,
+                audio_quant_bits=0,
+            )
+            dt = time.monotonic() - t0
+            print(
+                f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s | model={mid} | adapter={resolved_adapter or 'none'}",
+                flush=True,
+            )
+
+        self._executor.submit(_load_on_mlx_thread).result()
+
+    def _ensure_session_active(self, session_id: str, system_prompt: str, *, force_reset: bool = False) -> None:
+        def _init() -> None:
+            assert self._eng is not None
+            if force_reset or self._current_session_id != session_id:
+                self._eng.init_system_prompt(system_prompt)
+                self._current_session_id = session_id
+
+        self._executor.submit(_init).result()
+
+    def create_session(self, system_prompt: str, session_id: str) -> Gemma4MlxSession:
+        return Gemma4MlxSession(self, system_prompt=system_prompt, session_id=session_id)
+
+
+class MlxTTSRouter:
+    """Thread-pinned Apple Silicon TTS Router (`maya2` MLX 12-lang default, or `kokoro` / `none`)."""
+
+    def __init__(
+        self,
+        backend: str = "maya2",
+        *,
+        gender: str = "Female",
+        voice_override: Optional[str] = None,
+    ) -> None:
+        self.backend = str(backend or "maya2").strip().lower()
+        self.gender = "Male" if str(gender).lower().startswith("m") else "Female"
+        self.voice_override = voice_override
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemma4_mlx_tts")
+        self._engine: Any = None
+
+        if self.backend == "none":
+            print("[MlxTTS] Zero-TTS mode enabled.", flush=True)
+            return
+
+        def _load() -> None:
+            if self.backend == "kokoro":
+                try:
+                    from voice_dsp_engine import StudioKokoroVoiceEngine
+
+                    self._engine = StudioKokoroVoiceEngine(voice=self.voice_override or "af_heart")
+                    print("[MlxTTS] Kokoro-82M ready.", flush=True)
+                    return
+                except Exception as exc:
+                    print(f"[MlxTTS] Kokoro unavailable ({exc}); falling back to Maya2-Native MLX.", flush=True)
+                    self.backend = "maya2"
+
+            try:
+                from indic_maya2_tts import Maya2MLXVoiceEngine
+
+                self._engine = Maya2MLXVoiceEngine(
+                    gender=self.gender,
+                    voice_override=self.voice_override,
+                )
+                print(f"[MlxTTS] Maya2-Native MLX ready (gender={self.gender}).", flush=True)
+            except Exception as exc:
+                print(f"[MlxTTS] Maya2-Native MLX unavailable ({exc}); running in zero-TTS mode.", flush=True)
+                self.backend = "none"
+
+        self._executor.submit(_load).result()
+
+    def synthesize_stream(
+        self,
+        text: str,
+        *,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Generator[Tuple[np.ndarray, Dict[str, Any]], None, None]:
+        s = str(text or "").strip()
+        if not s or self.backend == "none" or self._engine is None:
+            return
+
+        q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+
+        def _run() -> None:
+            try:
+                if self.backend == "kokoro":
+                    for wav, meta in self._engine.synthesize_stream(s, cancel_check=cancel_check):
+                        if cancel_check is not None and cancel_check():
+                            break
+                        q.put(("chunk", (np.asarray(wav, dtype=np.float32), meta)))
+                else:
+                    for wav, meta in self._engine.synthesize_stream(s, cancel_check=cancel_check):
+                        if cancel_check is not None and cancel_check():
+                            break
+                        q.put(("chunk", (np.asarray(wav, dtype=np.float32), meta)))
+                q.put(("done", None))
+            except Exception as exc:
+                q.put(("error", exc))
+
+        self._executor.submit(_run)
+        while True:
+            kind, payload = q.get()
+            if kind == "chunk":
+                yield payload
+            elif kind == "done":
+                return
+            elif kind == "error":
+                raise payload

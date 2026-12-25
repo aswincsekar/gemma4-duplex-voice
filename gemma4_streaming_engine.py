@@ -1408,6 +1408,18 @@ class StreamingGemma4VoiceEngine:
         return self._active_spec_draft is not None
 
     @property
+    def speculative_draft_text(self) -> str:
+        if self._active_spec_draft is None:
+            return ""
+        return "".join(self._active_spec_draft.draft_pieces)
+
+    @property
+    def speculative_draft_token_count(self) -> int:
+        if self._active_spec_draft is None:
+            return 0
+        return len(self._active_spec_draft.draft_ids)
+
+    @property
     def speculative_draft_done(self) -> bool:
         if self._active_spec_draft is None or self._spec_draft_state is None:
             return True

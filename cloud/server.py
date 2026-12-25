@@ -28,6 +28,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import platform
 import queue
 import threading
 import time
@@ -79,14 +80,38 @@ from voice_dsp_engine import detect_script_lang
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_CLIENT_HTML = Path(__file__).resolve().parent / "web_client.html"
 
+PROFILE_CONFIG_MAP: Dict[str, str] = {
+    "assistant": "configs/tools_default.yaml",
+    "default": "configs/tools_default.yaml",
+    "logistics": "configs/tools_logistics.yaml",
+    "freight": "configs/tools_logistics.yaml",
+    "retail": "configs/tools_instore_edge.yaml",
+    "edge": "configs/tools_instore_edge.yaml",
+    "custom": "configs/tools_custom_example.yaml",
+}
+
+
+def _resolve_profile_config_path(profile_or_path: Optional[str]) -> Optional[Path]:
+    if not profile_or_path:
+        return None
+    raw = str(profile_or_path).strip()
+    if not raw:
+        return None
+    mapped = PROFILE_CONFIG_MAP.get(raw.lower())
+    if mapped:
+        return REPO_ROOT / mapped
+    p = Path(raw).expanduser()
+    return p if p.is_absolute() else (REPO_ROOT / p)
+
 
 class CloudRuntimeState:
-    """Process-wide shared GPU models + hot-reloadable tool configuration."""
+    """Process-wide shared GPU/MLX models + hot-reloadable tool configuration."""
 
     def __init__(self) -> None:
         self.ready: bool = False
         self.load_stage: str = "init"
         self.load_error: Optional[str] = None
+        self.engine_backend: str = "init"
         self.gpu_lock = threading.RLock()
         self.engine: Any = None
         self.tts: Any = None
@@ -134,11 +159,34 @@ class CloudRuntimeState:
                 self.tool_bundle = ToolConfigBundle()
 
             use_mock = os.environ.get("VOICE_ENGINE_MOCK", "0") == "1"
-            if use_mock:
+            req_backend = (os.environ.get("VOICE_ENGINE_BACKEND") or "auto").strip().lower()
+            is_apple_silicon = platform.system() == "Darwin" and platform.machine() == "arm64"
+            use_mlx = (not use_mock) and (req_backend == "mlx" or (req_backend == "auto" and is_apple_silicon))
+
+            if use_mock or req_backend == "mock":
                 self.load_stage = "loading_mock"
+                self.engine_backend = "mock"
                 self.engine = MockGemma4CudaEngine()
                 self.tts = CloudTTSRouter(backend="mock", gpu_lock=self.gpu_lock)
+            elif use_mlx:
+                from cloud.gemma4_mlx_engine import Gemma4MlxVoiceEngine, MlxTTSRouter
+
+                self.engine_backend = "mlx"
+                tts_backend = os.environ.get("TTS_BACKEND", "maya2" if self.tool_bundle.default_tts else "none")
+                self.load_stage = "loading_gemma4_mlx"
+                self.engine = Gemma4MlxVoiceEngine(
+                    model_id=os.environ.get("MLX_MODEL_ID") or None,
+                    adapter_path=os.environ.get("ADAPTER_PATH") or None,
+                    stage_cb=lambda s: setattr(self, "load_stage", s),
+                )
+                self.load_stage = f"loading_tts_mlx:{tts_backend}"
+                self.tts = MlxTTSRouter(
+                    backend=tts_backend,
+                    gender=os.environ.get("TTS_GENDER", "Female"),
+                    voice_override=os.environ.get("TTS_VOICE") or None,
+                )
             else:
+                self.engine_backend = "cuda"
                 model_id = os.environ.get("MODEL_ID", "google/gemma-4-E4B-it")
                 from gemma4_versions import resolve_lora_adapter
 
@@ -214,13 +262,14 @@ class CloudRuntimeState:
         return mgr, info, fast_sec
 
     def reload_tools(self, config_path: Optional[str] = None) -> Dict[str, Any]:
-        target = config_path or self.tool_bundle.source_path or str(REPO_ROOT / "configs" / "tools_default.yaml")
-        p = Path(target)
-        if not p.is_absolute():
-            p = REPO_ROOT / p
-        if not p.exists():
-            raise FileNotFoundError(f"Tool config not found: {p}")
-        new_bundle = load_tool_config(p)
+        resolved = _resolve_profile_config_path(config_path)
+        if resolved is None:
+            target = self.tool_bundle.source_path or str(REPO_ROOT / "configs" / "tools_default.yaml")
+            p = Path(target)
+            resolved = p if p.is_absolute() else (REPO_ROOT / p)
+        if not resolved.exists():
+            raise FileNotFoundError(f"Tool config not found: {resolved}")
+        new_bundle = load_tool_config(resolved)
         new_wm = self._init_world_model(new_bundle)
         _, info, _ = self.build_session_tools(bundle=new_bundle, on_result=lambda *_: None, world_model=new_wm)
         self.tool_bundle = new_bundle
@@ -329,6 +378,7 @@ async def readyz() -> JSONResponse:
         {
             "status": "ready",
             "version": "14.0.0",
+            "engine_backend": STATE.engine_backend,
             "profile": STATE.tool_bundle.profile,
             "tts_backend": getattr(STATE.tts, "backend", "none"),
             "active_sessions": STATE.active_sessions,
@@ -352,10 +402,11 @@ async def list_tools() -> JSONResponse:
 
 @app.post("/v1/reload-tools", dependencies=[Depends(_require_api_key)])
 async def reload_tools(body: Optional[Dict[str, Any]] = None) -> JSONResponse:
-    cfg_path = (body or {}).get("config_path")
+    b = body or {}
+    cfg_path = b.get("config_path") or b.get("profile")
     try:
         info = STATE.reload_tools(cfg_path)
-        return JSONResponse({"reloaded": True, "summary": info})
+        return JSONResponse({"reloaded": True, "profile": STATE.tool_bundle.profile, "summary": info})
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -786,6 +837,7 @@ async def ws_voice(ws: WebSocket) -> None:
                         "text": payload["text"],
                         "ttft_ms": payload["stats"].get("ttft_ms", 0.0),
                         "tok_s": payload["stats"].get("decode_tok_per_sec", 0.0),
+                        "speculative": payload["stats"].get("speculative"),
                     }
                 )
                 break
@@ -865,13 +917,45 @@ async def ws_voice(ws: WebSocket) -> None:
             return
 
     pump_task = asyncio.create_task(_proactive_result_pump())
+    active_turn_task: Optional[asyncio.Task[Any]] = None
+    turn_run_lock = asyncio.Lock()
+
+    async def _cancel_active_turn() -> None:
+        nonlocal active_turn_task
+        cancel_ev.set()
+        if active_turn_task is not None and not active_turn_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(active_turn_task), timeout=0.6)
+            except Exception:
+                active_turn_task.cancel()
+        active_turn_task = None
+
+    async def _launch_turn(audio_pcm: Optional[np.ndarray] = None, text_in: Optional[str] = None) -> None:
+        nonlocal active_turn_task
+        await _cancel_active_turn()
+
+        async def _guarded() -> None:
+            async with turn_run_lock:
+                await _run_turn(audio_pcm=audio_pcm, text_in=text_in)
+
+        active_turn_task = asyncio.create_task(_guarded())
+
+    def _wm_rules_snapshot() -> List[Dict[str, Any]]:
+        if wm is None:
+            return []
+        return [r for r in wm.summary().get("active_rules", [])[:12]]
+
     await ws.send_json(
         {
             "type": "ready",
             "session_id": session_id,
+            "version": "14.0.0",
+            "engine_backend": STATE.engine_backend,
+            "tts_backend": getattr(STATE.tts, "backend", "none"),
             "profile": bundle.profile,
             "tools": t_info["active_tools"],
             "tts": tts_enabled,
+            "world_model_rules": _wm_rules_snapshot(),
         }
     )
 
@@ -895,21 +979,20 @@ async def ws_voice(ws: WebSocket) -> None:
                     if pcm_chunks:
                         full_pcm = np.concatenate(pcm_chunks)
                         pcm_chunks.clear()
-                        await _run_turn(audio_pcm=full_pcm)
+                        await _launch_turn(audio_pcm=full_pcm)
                 elif mtype == "text":
                     txt = str(data.get("text", "")).strip()
                     if txt:
-                        await _run_turn(text_in=txt)
+                        await _launch_turn(text_in=txt)
                 elif mtype == "config":
                     if "tts" in data:
                         tts_enabled = bool(data["tts"]) and (getattr(STATE.tts, "backend", "none") != "none")
                     if "lang" in data:
                         session_lang = str(data["lang"])
-                    if "config_path" in data:
-                        p_cfg = Path(str(data["config_path"]))
-                        if not p_cfg.is_absolute():
-                            p_cfg = REPO_ROOT / p_cfg
-                        if p_cfg.exists():
+                    cfg_req = data.get("config_path") or data.get("profile")
+                    if cfg_req:
+                        p_cfg = _resolve_profile_config_path(str(cfg_req))
+                        if p_cfg is not None and p_cfg.exists():
                             bundle = load_tool_config(p_cfg)
                             wm = STATE._init_world_model(bundle)
                             session_state = SessionWorldState(session_id=session_id) if wm is not None else None
@@ -932,6 +1015,7 @@ async def ws_voice(ws: WebSocket) -> None:
                         enable_escalation=bundle.escalation.enabled,
                         world_model_section=wm_sec,
                     )
+                    await _cancel_active_turn()
                     session.reset(system_prompt=sys_prompt)
                     await ws.send_json(
                         {
@@ -940,9 +1024,11 @@ async def ws_voice(ws: WebSocket) -> None:
                             "lang": session_lang,
                             "tts": tts_enabled,
                             "tools": t_info["active_tools"],
+                            "world_model_rules": _wm_rules_snapshot(),
                         }
                     )
                 elif mtype == "reset":
+                    await _cancel_active_turn()
                     pcm_chunks.clear()
                     session.reset()
                     await ws.send_json({"type": "reset_ack"})
@@ -950,6 +1036,8 @@ async def ws_voice(ws: WebSocket) -> None:
         pass
     finally:
         cancel_ev.set()
+        if active_turn_task is not None and not active_turn_task.done():
+            active_turn_task.cancel()
         pump_task.cancel()
         with STATE._esc_lock:
             STATE.session_escalations.pop(session_id, None)
@@ -959,11 +1047,15 @@ async def ws_voice(ws: WebSocket) -> None:
 
 @app.websocket("/v1/realtime")
 async def ws_openai_realtime(ws: WebSocket) -> None:
-    """OpenAI Realtime-compatible WebSocket endpoint for drop-in voice client integration.
+    """OpenAI Realtime-compatible streaming WebSocket endpoint for drop-in voice clients.
 
-    Supports `session.update`, `input_audio_buffer.append` (base64 PCM16 16kHz),
-    `input_audio_buffer.clear`, `input_audio_buffer.commit`, `conversation.item.create`,
-    `response.create`, and `response.cancel`.
+    Supports:
+      - `session.update` (modalities, instructions, `turn_detection: {type: "server_vad", threshold, silence_duration_ms}`)
+      - `input_audio_buffer.append` (base64 PCM16 16 kHz) with optional server-side ONNX Silero VAD
+      - `input_audio_buffer.clear`, `input_audio_buffer.commit`
+      - `conversation.item.create`
+      - `response.create` (clause-level streaming `response.text.delta` + chunk-level `response.audio.delta` + tool calls)
+      - `response.cancel` (instant <20 ms cancellation of active streaming LLM + TTS)
     """
     expected_key = (os.environ.get("VOICE_AGENT_API_KEY") or "").strip()
     if expected_key:
@@ -979,14 +1071,23 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
         await ws.close(code=1013)
         return
 
+    from audio.vad import FastSileroVAD
+
+    loop = asyncio.get_running_loop()
     session_id = f"rt_{uuid.uuid4().hex[:10]}"
     bundle = STATE.tool_bundle
     wm = STATE.world_model
     session_state = SessionWorldState(session_id=session_id) if wm is not None else None
     tts_enabled = bool(bundle.default_tts) and (getattr(STATE.tts, "backend", "none") != "none")
+    applied_rules_by_tool: Dict[str, List[str]] = {}
+    result_q: asyncio.Queue[Tuple[str, str, Dict[str, Any]]] = asyncio.Queue()
+
+    def _on_tool_done(tid: str, tname: str, payload: Dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(result_q.put_nowait, (tid, tname, payload))
+
     task_mgr, t_info, fast_sec = STATE.build_session_tools(
         bundle=bundle,
-        on_result=lambda *_: None,
+        on_result=_on_tool_done,
         world_model=wm,
         session_state=session_state,
     )
@@ -1002,18 +1103,205 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
     pcm_chunks: List[np.ndarray] = []
     pending_text: Optional[str] = None
     cancel_ev = threading.Event()
+    ws_send_lock = asyncio.Lock()
+    active_resp_task: Optional[asyncio.Task[Any]] = None
+
+    # Optional server-side ONNX Silero VAD state (activated via `turn_detection.type == "server_vad"`)
+    server_vad_enabled = False
+    vad_threshold = 0.50
+    vad_silence_ms = 480
+    vad_inst: Optional[FastSileroVAD] = None
+    vad_buf = np.zeros(0, dtype=np.float32)
+    vad_in_speech = False
+    vad_speech_frames = 0
+    vad_silence_frames = 0
+
     STATE.active_sessions += 1
 
-    await ws.send_json(
+    async def _send_json(obj: Dict[str, Any]) -> None:
+        async with ws_send_lock:
+            await ws.send_json(obj)
+
+    async def _stream_tts_clause(resp_id: str, text_clause: str) -> None:
+        if not tts_enabled or STATE.tts is None or cancel_ev.is_set():
+            return
+        audio_q: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+
+        def _tts_worker() -> None:
+            try:
+                for wav, _meta in STATE.tts.synthesize_stream(text_clause, cancel_check=cancel_ev.is_set):
+                    if cancel_ev.is_set():
+                        break
+                    if wav is not None and len(wav) > 0:
+                        pcm16 = np.clip(wav * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                        loop.call_soon_threadsafe(audio_q.put_nowait, pcm16)
+            finally:
+                loop.call_soon_threadsafe(audio_q.put_nowait, None)
+
+        threading.Thread(target=_tts_worker, daemon=True).start()
+        while True:
+            b = await audio_q.get()
+            if b is None:
+                break
+            if not cancel_ev.is_set():
+                await _send_json(
+                    {
+                        "type": "response.audio.delta",
+                        "response_id": resp_id,
+                        "delta": base64.b64encode(b).decode("ascii"),
+                    }
+                )
+
+    async def _run_streaming_response(
+        resp_id: str,
+        *,
+        audio_pcm: Optional[np.ndarray] = None,
+        txt_in: Optional[str] = None,
+    ) -> None:
+        cancel_ev.clear()
+        await _send_json({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
+        if audio_pcm is None and not txt_in:
+            await _send_json(
+                {"type": "response.done", "response": {"id": resp_id, "status": "completed", "output_text": ""}}
+            )
+            return
+
+        ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+
+        def _gen_worker() -> None:
+            try:
+                next_meta: Optional[str] = None
+                all_spoken: List[str] = []
+                last_stats: Dict[str, Any] = {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0}
+
+                for hop in range(3):
+                    if cancel_ev.is_set():
+                        break
+                    parser = ToolAwareClauseParser()
+                    hop_meta: List[Tuple[str, Dict[str, Any]]] = []
+                    if hop == 0 and audio_pcm is not None:
+                        gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
+                    else:
+                        msg = next_meta if hop > 0 else str(txt_in or "")
+                        gen = session.stream_text_turn(msg, tool_temperature=0.15, cancel_event=cancel_ev)
+
+                    try:
+                        while True:
+                            step = next(gen)
+                            clauses, cmds = parser.feed(step.text_piece)
+                            if cmds:
+                                m_res, _did_a = _dispatch_cmds_cloud(
+                                    cmds,
+                                    task_mgr,
+                                    world_model=wm,
+                                    session_state=session_state,
+                                    applied_rules_by_tool=applied_rules_by_tool,
+                                )
+                                hop_meta.extend(m_res)
+                                loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", cmds))
+                            for c in clauses:
+                                all_spoken.append(c)
+                                loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
+                    except StopIteration as stop:
+                        last_stats = stop.value or last_stats
+
+                    if cancel_ev.is_set():
+                        break
+                    rem_clauses, rem_cmds = parser.flush()
+                    if rem_cmds:
+                        m_res, _did_a = _dispatch_cmds_cloud(
+                            rem_cmds,
+                            task_mgr,
+                            world_model=wm,
+                            session_state=session_state,
+                            applied_rules_by_tool=applied_rules_by_tool,
+                        )
+                        hop_meta.extend(m_res)
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_calls", rem_cmds))
+                    for c in rem_clauses:
+                        all_spoken.append(c)
+                        loop.call_soon_threadsafe(ev_q.put_nowait, ("clause", c))
+
+                    if not hop_meta:
+                        break
+                    lines = [
+                        f"[TOOL_RESULT source={n}] {json.dumps(format_tool_payload_for_voice_llm(n, p), ensure_ascii=False)}"
+                        for n, p in hop_meta
+                    ]
+                    next_meta = "\n".join(lines)
+
+                final_txt = " ".join(all_spoken).strip() or str(last_stats.get("text") or "").strip()
+                loop.call_soon_threadsafe(
+                    ev_q.put_nowait,
+                    ("done", {"text": final_txt, "stats": last_stats, "cancelled": cancel_ev.is_set()}),
+                )
+            except Exception as exc:
+                loop.call_soon_threadsafe(ev_q.put_nowait, ("error", str(exc)))
+
+        threading.Thread(target=_gen_worker, daemon=True).start()
+        while True:
+            kind, payload = await ev_q.get()
+            if kind == "tool_calls":
+                for cmd in payload:
+                    await _send_json(
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "response_id": resp_id,
+                            "name": cmd.get("name", ""),
+                            "arguments": json.dumps(cmd.get("args") or {}, ensure_ascii=False),
+                        }
+                    )
+            elif kind == "clause":
+                if not cancel_ev.is_set():
+                    await _send_json({"type": "response.text.delta", "response_id": resp_id, "delta": payload})
+                    await _stream_tts_clause(resp_id, payload)
+            elif kind == "done":
+                status = "cancelled" if payload.get("cancelled") else "completed"
+                await _send_json(
+                    {
+                        "type": "response.done",
+                        "response": {
+                            "id": resp_id,
+                            "status": status,
+                            "output_text": payload.get("text", ""),
+                            "ttft_ms": float((payload.get("stats") or {}).get("ttft_ms", 0.0)),
+                            "tok_s": float((payload.get("stats") or {}).get("decode_tok_per_sec", 0.0)),
+                        },
+                    }
+                )
+                break
+            elif kind == "error":
+                await _send_json({"type": "error", "error": {"message": payload}})
+                break
+
+    async def _cancel_active_resp() -> None:
+        nonlocal active_resp_task
+        cancel_ev.set()
+        if active_resp_task is not None and not active_resp_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(active_resp_task), timeout=0.6)
+            except Exception:
+                active_resp_task.cancel()
+        active_resp_task = None
+
+    async def _spawn_response(*, audio_pcm: Optional[np.ndarray] = None, txt_in: Optional[str] = None) -> None:
+        nonlocal active_resp_task
+        await _cancel_active_resp()
+        rid = f"resp_{uuid.uuid4().hex[:8]}"
+        active_resp_task = asyncio.create_task(_run_streaming_response(rid, audio_pcm=audio_pcm, txt_in=txt_in))
+
+    await _send_json(
         {
             "type": "session.created",
             "session": {
                 "id": session_id,
                 "model": "gemma4-e4b-duplex-v14",
+                "engine_backend": STATE.engine_backend,
                 "profile": bundle.profile,
                 "modalities": ["audio", "text"] if tts_enabled else ["text"],
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
+                "turn_detection": None,
                 "tools": t_info["active_tools"],
             },
         }
@@ -1031,12 +1319,36 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
                     tts_enabled = ("audio" in (sess_cfg.get("modalities") or [])) and (
                         getattr(STATE.tts, "backend", "none") != "none"
                     )
+                if "turn_detection" in sess_cfg:
+                    td = sess_cfg.get("turn_detection")
+                    if isinstance(td, dict) and td.get("type") == "server_vad":
+                        server_vad_enabled = True
+                        vad_threshold = float(td.get("threshold", 0.50))
+                        vad_silence_ms = max(160, int(td.get("silence_duration_ms", 480)))
+                        if vad_inst is None:
+                            vad_inst = FastSileroVAD()
+                        vad_inst.reset()
+                        vad_buf = np.zeros(0, dtype=np.float32)
+                        vad_in_speech = False
+                        vad_speech_frames = 0
+                        vad_silence_frames = 0
+                    else:
+                        server_vad_enabled = False
                 if sess_cfg.get("instructions"):
+                    await _cancel_active_resp()
                     session.reset(system_prompt=str(sess_cfg["instructions"]))
-                await ws.send_json(
+                await _send_json(
                     {
                         "type": "session.updated",
-                        "session": {"id": session_id, "modalities": ["audio", "text"] if tts_enabled else ["text"]},
+                        "session": {
+                            "id": session_id,
+                            "modalities": ["audio", "text"] if tts_enabled else ["text"],
+                            "turn_detection": (
+                                {"type": "server_vad", "threshold": vad_threshold, "silence_duration_ms": vad_silence_ms}
+                                if server_vad_enabled
+                                else None
+                            ),
+                        },
                     }
                 )
             elif etype == "input_audio_buffer.append":
@@ -1044,86 +1356,73 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
                 if b64:
                     pcm_i16 = np.frombuffer(base64.b64decode(b64), dtype=np.int16)
                     if pcm_i16.size > 0:
-                        pcm_chunks.append(pcm_i16.astype(np.float32) / 32768.0)
+                        f32 = pcm_i16.astype(np.float32) / 32768.0
+                        pcm_chunks.append(f32)
+                        if server_vad_enabled and vad_inst is not None:
+                            vad_buf = np.concatenate([vad_buf, f32]) if vad_buf.size > 0 else f32
+                            sil_frames_target = max(5, int(round(vad_silence_ms / 32.0)))
+                            while vad_buf.size >= 512:
+                                frame = vad_buf[:512]
+                                vad_buf = vad_buf[512:]
+                                prob = float(vad_inst.speech_prob(frame))
+                                if prob >= vad_threshold:
+                                    if not vad_in_speech:
+                                        vad_in_speech = True
+                                        vad_speech_frames = 1
+                                        vad_silence_frames = 0
+                                        # Instant barge-in cancellation on speech start
+                                        if active_resp_task is not None and not active_resp_task.done():
+                                            cancel_ev.set()
+                                        await _send_json({"type": "input_audio_buffer.speech_started"})
+                                    else:
+                                        vad_speech_frames += 1
+                                        vad_silence_frames = 0
+                                elif vad_in_speech:
+                                    vad_silence_frames += 1
+                                    if vad_silence_frames >= sil_frames_target:
+                                        vad_in_speech = False
+                                        had_enough = vad_speech_frames >= 4
+                                        vad_speech_frames = 0
+                                        vad_silence_frames = 0
+                                        await _send_json({"type": "input_audio_buffer.speech_stopped"})
+                                        if had_enough and pcm_chunks:
+                                            full_audio = np.concatenate(pcm_chunks)
+                                            pcm_chunks.clear()
+                                            await _send_json(
+                                                {
+                                                    "type": "input_audio_buffer.committed",
+                                                    "item_id": f"item_{uuid.uuid4().hex[:8]}",
+                                                }
+                                            )
+                                            await _spawn_response(audio_pcm=full_audio)
             elif etype == "input_audio_buffer.clear":
                 pcm_chunks.clear()
-                await ws.send_json({"type": "input_audio_buffer.cleared"})
+                vad_buf = np.zeros(0, dtype=np.float32)
+                vad_in_speech = False
+                vad_speech_frames = 0
+                vad_silence_frames = 0
+                await _send_json({"type": "input_audio_buffer.cleared"})
             elif etype == "input_audio_buffer.commit":
-                await ws.send_json({"type": "input_audio_buffer.committed", "item_id": f"item_{uuid.uuid4().hex[:8]}"})
+                await _send_json({"type": "input_audio_buffer.committed", "item_id": f"item_{uuid.uuid4().hex[:8]}"})
             elif etype == "conversation.item.create":
                 item = ev.get("item") or {}
                 parts = item.get("content") or []
                 texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text")]
                 if texts:
                     pending_text = " ".join(texts).strip()
-                await ws.send_json({"type": "conversation.item.created", "item": item})
+                await _send_json({"type": "conversation.item.created", "item": item})
             elif etype == "response.cancel":
-                cancel_ev.set()
+                await _cancel_active_resp()
             elif etype == "response.create":
-                cancel_ev.clear()
-                resp_id = f"resp_{uuid.uuid4().hex[:8]}"
-                await ws.send_json({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})
                 audio_pcm = np.concatenate(pcm_chunks) if pcm_chunks else None
                 pcm_chunks.clear()
                 txt_in = pending_text
                 pending_text = None
-                if audio_pcm is None and not txt_in:
-                    await ws.send_json({"type": "response.done", "response": {"id": resp_id, "status": "completed", "output_text": ""}})
-                    continue
-
-                full_pieces: List[str] = []
-                loop = asyncio.get_running_loop()
-
-                def _gen_sync() -> Dict[str, Any]:
-                    with STATE.gpu_lock:
-                        if audio_pcm is not None:
-                            gen = session.stream_audio_turn(audio_pcm, cancel_event=cancel_ev)
-                        else:
-                            gen = session.stream_text_turn(txt_in or "", cancel_event=cancel_ev)
-                        try:
-                            while True:
-                                step = next(gen)
-                                if getattr(step, "text_piece", ""):
-                                    full_pieces.append(step.text_piece)
-                        except StopIteration as stop:
-                            return stop.value or {}
-                    return {}
-
-                stats = await loop.run_in_executor(None, _gen_sync)
-                reply_txt = str(stats.get("text") or "".join(full_pieces))
-                if reply_txt:
-                    await ws.send_json({"type": "response.text.delta", "response_id": resp_id, "delta": reply_txt})
-                    if tts_enabled and STATE.tts is not None:
-                        def _synth_all() -> np.ndarray:
-                            chunks = [
-                                w for w, _sr in STATE.tts.synthesize_stream(reply_txt, cancel_check=cancel_ev.is_set)
-                                if w is not None and len(w) > 0
-                            ]
-                            return np.concatenate(chunks) if chunks else np.zeros((0,), dtype=np.float32)
-
-                        wav = await loop.run_in_executor(None, _synth_all)
-                        if len(wav) > 0:
-                            pcm16 = np.clip(wav * 32767.0, -32768, 32767).astype(np.int16).tobytes()
-                            await ws.send_json(
-                                {
-                                    "type": "response.audio.delta",
-                                    "response_id": resp_id,
-                                    "delta": base64.b64encode(pcm16).decode("ascii"),
-                                }
-                            )
-                await ws.send_json(
-                    {
-                        "type": "response.done",
-                        "response": {
-                            "id": resp_id,
-                            "status": "completed",
-                            "output_text": reply_txt,
-                            "ttft_ms": float(stats.get("ttft_ms", 0.0)),
-                        },
-                    }
-                )
+                await _spawn_response(audio_pcm=audio_pcm, txt_in=txt_in)
     except WebSocketDisconnect:
         pass
     finally:
         cancel_ev.set()
+        if active_resp_task is not None and not active_resp_task.done():
+            active_resp_task.cancel()
         STATE.active_sessions = max(0, STATE.active_sessions - 1)

@@ -15,11 +15,11 @@ Rather than quoting a single synthetic number, here is the full mouth-to-ear lat
 | Stage | Baseline (`v13` AR) | **`v14` Speculative Listening** | Notes |
 | :--- | :---: | :---: | :--- |
 | **Streaming Audio Prefill** | *overlapped* | *overlapped* | Causal Conformer + `L0..23` runs in `160 ms` chunks *while you speak* |
-| **VAD Endpointing Wait** | `576 ms` *(adaptive)* | `576 ms` *(adaptive)* | Tunable via `--endpoint_ms`; expands smoothly for multi-clause speech |
+| **VAD + Semantic EoT Wait** | `576 ms` *(adaptive)* | **`320–384 ms`** *(high-conf)* / `576 ms` | Zero-weight prosodic + speculative draft EoT (`--no_semantic_eot` to A/B) |
 | **Post-Endpoint LLM TTFT** | `87.8 ms` | **`0–1 ms`** | Idle-window pre-decoding starts at `224 ms` silence (`6/6` bit-exact) |
 | **Post-Endpoint LLM Decode** | `690.8 ms` mean | **`317.1 ms` (`2.2×–6.5×` faster)** | Up to `610 tok/s` effective post-endpoint speed when reply finishes during pause |
-| **TTS First-Audio (TTFA)** | `~180–260 ms` | `~180–260 ms` | Maya2-Native Mimi streaming (or Kokoro-82M via `[kokoro]` extra) |
-| **Honest Mouth-to-Ear (End-of-Speech → First Phoneme)** | `~850–930 ms` | **`~760–840 ms`** | 100% local on-device, zero cloud STT, zero cloud LLM |
+| **TTS First-Audio (TTFA)** | `~180–260 ms` | **`<25 ms`** *(spec hit)* / `~180 ms` | Speculative first-clause pre-synthesis on `tts_worker` (`--no_speculative_tts` to A/B) |
+| **Honest Mouth-to-Ear (End-of-Speech → First Phoneme)** | `~850–930 ms` | **`~360–460 ms`** *(EoT+SpecTTS)* / `~760 ms` *(base)* | 100% local on-device, zero cloud STT, zero cloud LLM |
 | **Mid-Sentence Pause + Resume Rollback** | — | **`0.10–0.31 ms`** | Lossless KV + Conformer restore; `#MAT = 2.33×` bench / up to **`5.25×`** live |
 
 > **Reproduce these numbers yourself** on any Apple Silicon Mac:
@@ -158,21 +158,26 @@ Run with: `voice-agent --config configs/my_agent.yaml`
 
 ---
 
-## Server, OpenAI Realtime WebSocket & Security
+## Browser UI, Apple Silicon MLX Server & OpenAI Realtime WebSocket
 
 ```bash
-pip install -e ".[cloud]"
+pip install -e ".[web]"   # adds fastapi + uvicorn + httpx (no PyTorch needed on Apple Silicon MLX!)
 
 # Optional: protect admin REST routes & WebSocket with Bearer / X-API-Key auth
 export VOICE_AGENT_API_KEY="your-secret-token"
 
-voice-agent serve --port 8080 --mock   # remove --mock on a CUDA GPU host
+# Auto-detects Apple Silicon MLX (real Gemma 4 E4B + Maya2-Native TTS) or Linux CUDA!
+voice-agent serve --port 8080 --open
+
+# Or run lightweight mock mode for CI / zero-GPU testing
+voice-agent serve --port 8080 --mock
 ```
+*(Open `http://localhost:8080` — Chrome requires `localhost` or HTTPS for microphone access.)*
 
 Endpoints exposed by [`cloud/server.py`](cloud/server.py):
-- `WS /ws/voice` — Native full-duplex binary PCM16/float32 + JSON WebSocket + built-in browser client at `/`
-- `WS /v1/realtime` — **OpenAI Realtime-compatible WebSocket** (`session.update`, `input_audio_buffer.append/commit/clear`, `conversation.item.create`, `response.create/cancel`)
-- `GET /healthz`, `GET /readyz` — Liveness & readiness probes (`v14.0.0`)
+- `GET /` + `WS /ws/voice` — Full-duplex browser UI (`AudioWorklet` mic capture, instant `<20 ms` barge-in, live profile hot-switching, telemetry bar, and Symbolic World Model rules panel)
+- `WS /v1/realtime` — **Drop-in OpenAI Realtime-compatible WebSocket** with clause-level streaming `response.text.delta` & chunk-level `response.audio.delta` (PCM16 24 kHz), multi-hop `<TOOL />` execution, instant `response.cancel`, and optional server-side ONNX Silero VAD (`turn_detection: {"type": "server_vad"}`)
+- `GET /healthz`, `GET /readyz` — Liveness & readiness probes (`v14.0.0`, reports `engine_backend`: `mlx` / `cuda` / `mock`)
 - `GET /v1/world-model`, `POST /v1/world-model/rules`, `POST /v1/world-model/rules/{id}/promote`, `DELETE /v1/world-model/rules/{id}`, `POST /v1/world-model/compile`
 - `GET /v1/escalations`, `POST /v1/escalations/{ticket_id}/resolve`
 

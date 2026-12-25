@@ -11,9 +11,11 @@ Example:
 from __future__ import annotations
 
 from agents.duplex_overlap import FullDuplexOverlapController
+from agents.eot_detector import EoTDecision, SemanticEoTDetector
 from agents.speculative_listening import HypothesisPool, SpeculativeDraft, SpeculativeStats
 from agents.symbolic_world_model import SessionWorldState, SymbolicWorldModel
 from agents.tool_config import ToolConfigBundle, load_tool_config
+from audio.speculative_tts import SpeculativeTTSBuffer
 from audio.vad import FastSileroVAD
 from gemma4_versions import VERSION_SPECS, VoiceAgentVersionSpec, format_version_banner, resolve_version
 from gemma4_voice.sdk import VoiceAgent, VoiceReply
@@ -33,6 +35,9 @@ __all__ = [
     "SymbolicWorldModel",
     "SessionWorldState",
     "FullDuplexOverlapController",
+    "EoTDecision",
+    "SemanticEoTDetector",
+    "SpeculativeTTSBuffer",
     "HypothesisPool",
     "SpeculativeDraft",
     "SpeculativeStats",

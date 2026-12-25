@@ -191,20 +191,43 @@ def cmd_init() -> int:
 
 def cmd_serve(extra_args: List[str]) -> int:
     p = argparse.ArgumentParser(prog="voice-agent serve")
-    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1; use 0.0.0.0 for LAN/Docker)")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("-p", "--profile", "--config", dest="profile", default=os.environ.get("VOICE_AGENT_PROFILE", "assistant"))
-    p.add_argument("--mock", action="store_true", help="Run in lightweight mock mode (no GPU required)")
+    p.add_argument("--tts", default=os.environ.get("TTS_BACKEND", "auto"), choices=["auto", "maya2", "kokoro", "none", "mock"], help="TTS backend (default: auto -> Maya2-Native)")
+    p.add_argument("--backend", default=os.environ.get("VOICE_ENGINE_BACKEND", "auto"), choices=["auto", "mlx", "cuda", "mock"], help="Inference backend (auto selects MLX on Apple Silicon, CUDA on Linux)")
+    p.add_argument("--mock", action="store_true", help="Run in lightweight mock mode (no GPU/MLX required)")
+    p.add_argument("--open", dest="open_browser", action="store_true", help="Open http://localhost:<port> in your browser")
     ns = p.parse_args(extra_args)
 
     cfg_path = resolve_profile_path(ns.profile)
     env = dict(os.environ)
     if cfg_path:
         env["TOOLS_CONFIG"] = cfg_path
-    if ns.mock:
+    if ns.mock or ns.backend == "mock":
         env["VOICE_ENGINE_MOCK"] = "1"
+        env["VOICE_ENGINE_BACKEND"] = "mock"
+    else:
+        env["VOICE_ENGINE_BACKEND"] = ns.backend
+    if ns.tts != "auto":
+        env["TTS_BACKEND"] = ns.tts
+    browser_url = f"http://localhost:{ns.port}"
     cmd = [sys.executable, "-m", "uvicorn", "cloud.server:app", "--host", ns.host, "--port", str(ns.port)]
-    print(f"[voice-agent serve] Starting http://{ns.host}:{ns.port} (config={cfg_path or 'all'})", flush=True)
+    print(
+        f"[voice-agent serve] Open {browser_url} in Chrome/Safari "
+        f"(bind={ns.host}:{ns.port} | backend={'mock' if ns.mock else ns.backend} | config={cfg_path or 'all'})",
+        flush=True,
+    )
+    if ns.open_browser:
+        import threading
+        import time
+        import webbrowser
+
+        def _open_later() -> None:
+            time.sleep(1.5)
+            webbrowser.open(browser_url)
+
+        threading.Thread(target=_open_later, daemon=True).start()
     return subprocess.call(cmd, env=env)
 
 

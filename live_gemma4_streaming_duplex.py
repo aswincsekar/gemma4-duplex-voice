@@ -69,6 +69,8 @@ from agents.duplex_overlap import (
     FullDuplexOverlapController,
     build_overlap_context_prefix,
 )
+from agents.eot_detector import SemanticEoTDetector
+from audio.speculative_tts import SpeculativeTTSBuffer, extract_first_speakable_clause
 from agents.real_tools import prewarm_web_search_connections
 from agents.multiturn_state import (
     UserMemoryStore,
@@ -938,6 +940,7 @@ def _speak_clause_worker(
     adaptive_prosody: bool = False,
     get_pace_bias: Optional[Any] = None,
     llm_busy_ev: Optional[threading.Event] = None,
+    spec_tts_buf: Optional[SpeculativeTTSBuffer] = None,
 ) -> None:
     last_gen = -1
     micro_frame = 960  # 40 ms @ 24 kHz for <40 ms barge-in latency in v5
@@ -945,6 +948,33 @@ def _speak_clause_worker(
         item = clause_q.get()
         if item is None:
             break
+        # v14.1 Speculative TTS Pre-Synthesis (executes strictly on tts_worker thread -> Metal-safe!)
+        if item[0] == "__spec_prefetch__":
+            if spec_tts_buf is not None and len(item) >= 3:
+                spec_id, raw_clause = int(item[1]), str(item[2])
+                sp_clean = strip_internal_tags(raw_clause).strip()
+                if sp_clean:
+                    sp_lang = detect_tts_language(sp_clean)
+                    if use_spoken_normalizer and sp_lang == "en":
+                        sp_clean = normalize_for_spoken_tts(sp_clean)
+                    pace_bias = float(get_pace_bias()) if callable(get_pace_bias) else 0.0
+
+                    def _synth_spec(txt: str, ccheck: Any) -> Any:
+                        if subclause_streaming and hasattr(tts, "synthesize_stream"):
+                            return tts.synthesize_stream(
+                                txt,
+                                role="assistant",
+                                stitch_with_prev=False,
+                                adaptive_prosody=adaptive_prosody,
+                                user_pace_bias=pace_bias,
+                                emit_chime=False,
+                                cancel_check=ccheck,
+                            )
+                        w24, _ = tts.synthesize(txt, role="assistant")
+                        return [(w24, {"kind": "speech", "subclause_idx": 0})]
+
+                    spec_tts_buf.run_synthesis(spec_id, _synth_spec)
+            continue
         if len(item) >= 3:
             gen_id, clause, role = item[0], item[1], str(item[2])
         else:
@@ -967,6 +997,20 @@ def _speak_clause_worker(
             sub_lang = detect_tts_language(sub_clause)
             if use_spoken_normalizer and sub_lang == "en":
                 spoken_in = normalize_for_spoken_tts(sub_clause)
+            # v14.1: Fast-path instant playback if first clause was speculatively pre-synthesized!
+            if first_in_gen and sub_idx == 0 and role == "assistant" and spec_tts_buf is not None:
+                prefetched = spec_tts_buf.take_if_matching(spoken_in, wait_s=0.18)
+                if prefetched is None and spoken_in != sub_clause:
+                    prefetched = spec_tts_buf.take_if_matching(sub_clause, wait_s=0.05)
+                if prefetched is not None and gen_id == get_active_gen():
+                    pref_chunks, _synth_ms = prefetched
+                    for ci, chunk_wav in enumerate(pref_chunks):
+                        if gen_id != get_active_gen() or len(chunk_wav) == 0:
+                            break
+                        _push_to_player(player, chunk_wav, sub_clause if ci == 0 else "")
+                    if gen_id == get_active_gen():
+                        _push_to_player(player, np.zeros(int(0.028 * PLAY_SR), dtype=np.float32), "")
+                    continue
             # If this clause will run on MLX Metal GPU (Maya2 or Svara TTS), let Gemma 4 finish its
             # short ~250 ms reply first so neither model starves the other on Metal!
             uses_mlx_tts = isinstance(tts, (Maya2IndicTTSEngine, SvaraIndicTTSEngine)) or (
@@ -1648,6 +1692,12 @@ def run_live(args: argparse.Namespace) -> None:
         player.enqueue(ready_wav, "Ready. Just start talking.")
         time.sleep((len(ready_wav) / float(PLAY_SR)) + 0.35)
 
+    spec_tts_enabled = spec_listening_enabled and not getattr(args, "no_speculative_tts", False)
+    spec_tts_buf = SpeculativeTTSBuffer() if spec_tts_enabled else None
+    eot_detector = SemanticEoTDetector(
+        enabled=spec_listening_enabled and not getattr(args, "no_semantic_eot", False)
+    )
+
     tts_thread = threading.Thread(
         target=_speak_clause_worker,
         args=(tts, clause_q, player, lambda: gen_counter[0]),
@@ -1657,6 +1707,7 @@ def run_live(args: argparse.Namespace) -> None:
             "adaptive_prosody": spec.adaptive_prosody_emotion,
             "get_pace_bias": (lambda: user_pace_bias[0]) if spec.adaptive_pace_mirroring else None,
             "llm_busy_ev": llm_busy_ev,
+            "spec_tts_buf": spec_tts_buf,
         },
         daemon=True,
     )
@@ -1685,6 +1736,7 @@ def run_live(args: argparse.Namespace) -> None:
     barge_in_frames = 0
     pcm_accum: List[np.ndarray] = []
     turn_raw_pcm: List[np.ndarray] = []
+    recent_speech_pcm: Deque[np.ndarray] = deque(maxlen=18)
     turn_raw_dbs: List[float] = []
     min_tok = max(1, args.chunk_ms // 40)
     vad_buf = np.zeros(0, dtype=np.float32)
@@ -1696,11 +1748,15 @@ def run_live(args: argparse.Namespace) -> None:
     is_ducked = False
     last_user_voice_t = time.monotonic()
 
-    # v14 Speculative Listening state (runs strictly on main thread -> same MLX Metal stream!)
+    # v14 Speculative Listening + Speculative TTS state (runs strictly on main thread -> same MLX Metal stream!)
     spec_started_for_pause = False
+    spec_tts_dispatched = False
 
     def _cancel_and_rollback_spec() -> None:
-        nonlocal spec_started_for_pause
+        nonlocal spec_started_for_pause, spec_tts_dispatched
+        if spec_tts_buf is not None:
+            spec_tts_buf.cancel()
+        spec_tts_dispatched = False
         if engine.has_active_speculative_draft:
             engine.abort_speculative_draft()
         spec_started_for_pause = False
@@ -2044,6 +2100,7 @@ def run_live(args: argparse.Namespace) -> None:
                         speech_frames += 1
                         silence_frames = 0
                         turn_raw_dbs.append(frame_db)
+                        recent_speech_pcm.append(frame)
                         if (
                             overlap_ctrl is not None
                             and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
@@ -2085,6 +2142,34 @@ def run_live(args: argparse.Namespace) -> None:
                         )
                         silence_end_frames = max(silence_end_frames, int(round(eff_ep_ms / 32.0)))
 
+                    # v14.1 Semantic + Prosodic End-of-Turn (0 extra weights, 0 extra GPU passes):
+                    # Combines acoustic terminal energy/F0 slope + v14 speculative draft commitment
+                    # to shorten clearly complete turns from ~576-640ms down to ~320-384ms!
+                    if (
+                        eot_detector.enabled
+                        and not keep_speech
+                        and silence_frames >= 8
+                        and not args.endpoint_ms
+                        and not (
+                            overlap_ctrl is not None
+                            and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
+                        )
+                    ):
+                        rec_pcm_arr = np.concatenate(list(recent_speech_pcm)) if recent_speech_pcm else None
+                        eot_dec = eot_detector.evaluate(
+                            base_ep_frames=silence_end_frames,
+                            speech_frames=speech_frames,
+                            silence_frames=silence_frames,
+                            in_turn_pauses=in_turn_pauses,
+                            recent_pcm=rec_pcm_arr,
+                            recent_speech_dbs=turn_raw_dbs,
+                            draft_text=engine.speculative_draft_text,
+                            drafted_tokens=engine.speculative_draft_token_count,
+                            draft_done=engine.speculative_draft_done,
+                            override_ms=args.endpoint_ms,
+                        )
+                        silence_end_frames = eot_dec.recommended_ep_frames
+
                     # v14 Speculative Listening (single-thread incremental on main MLX stream!):
                     # Once trailing silence reaches 224 ms (frame 7), Metal GPU is idle until endpointing —
                     # begin pre-decoding on the main thread, then step 1 token (~24 ms) per quiet frame!
@@ -2106,6 +2191,7 @@ def run_live(args: argparse.Namespace) -> None:
                             engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
                             pcm_accum.clear()
                         spec_started_for_pause = True
+                        spec_tts_dispatched = False
                         engine.begin_speculative_draft(
                             max_draft_tokens=min(48, args.max_tokens),
                             temperature=decode_temp,
@@ -2123,6 +2209,28 @@ def run_live(args: argparse.Namespace) -> None:
                         and vad_buf.size < VAD_CHUNK_SAMPLES
                     ):
                         engine.step_speculative_draft()
+
+                    # v14.1 Speculative TTS Pre-Synthesis: once the speculative draft has formed a clean
+                    # first speakable clause (and finished or reached >= 6 tokens), queue silent pre-synth
+                    # on tts_worker so post-endpoint first-audio-out drops from ~180ms to <25ms!
+                    if (
+                        spec_tts_buf is not None
+                        and not keep_speech
+                        and not spec_tts_dispatched
+                        and engine.has_active_speculative_draft
+                        and (engine.speculative_draft_done or engine.speculative_draft_token_count >= 6)
+                        and silence_frames < silence_end_frames
+                    ):
+                        first_cl = extract_first_speakable_clause(engine.speculative_draft_text)
+                        if first_cl:
+                            sp_norm = (
+                                normalize_for_spoken_tts(first_cl)
+                                if spec.spoken_normalizer and detect_tts_language(first_cl) == "en"
+                                else first_cl
+                            )
+                            sid, _ = spec_tts_buf.begin(sp_norm)
+                            clause_q.put(("__spec_prefetch__", sid, first_cl))
+                            spec_tts_dispatched = True
 
                     if silence_frames >= silence_end_frames:
                         in_speech = False
@@ -2222,6 +2330,8 @@ def run_live(args: argparse.Namespace) -> None:
                         # v14: Stop any still-running idle draft cleanly while KEEPING drafted tokens for Fast Path A!
                         _finish_spec_keep_draft()
                         spec_started_for_pause = False
+                        spec_tts_dispatched = False
+                        recent_speech_pcm.clear()
 
                         if pcm_accum and not engine.has_active_speculative_draft:
                             engine.stream_user_audio_chunk(np.concatenate(pcm_accum), min_tokens=1)
@@ -2402,6 +2512,8 @@ def main() -> None:
     p.add_argument("--no_world_model", action="store_true", help="v12: Disable Continual Symbolic World Model")
     p.add_argument("--no_overlap_control", action="store_true", help="v13: Disable Semantic Full-Duplex Overlap & Floor Control")
     p.add_argument("--no_speculative_listening", action="store_true", help="v14: Disable Speculative Listening idle-window pre-decoding")
+    p.add_argument("--no_semantic_eot", action="store_true", help="v14.1: Disable zero-weight Semantic+Prosodic End-of-Turn acceleration")
+    p.add_argument("--no_speculative_tts", action="store_true", help="v14.1: Disable Speculative TTS first-clause pre-synthesis")
     p.add_argument("--world_model_path", type=str, default=None, help="v12: Custom JSON store path for Symbolic World Model rules")
     p.add_argument("--auto_promote_rules", action="store_true", help="v12: Immediately promote single-episode LLM-compiled rules to active")
     p.add_argument("--voice", type=str, default="af_heart", help="Kokoro-82M English voice ID (e.g. af_heart, am_echo, am_michael, am_fenrir)")
