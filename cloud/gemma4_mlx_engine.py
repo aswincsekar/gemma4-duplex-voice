@@ -68,7 +68,7 @@ class Gemma4MlxSession:
                 eng = self.engine._eng
                 assert eng is not None
                 if self.engine._current_session_id != self.session_id:
-                    eng.init_system_prompt(self.system_prompt)
+                    eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
 
                 # Feed in 160 ms streaming chunks so causal Conformer matches live duplex mode
@@ -96,7 +96,7 @@ class Gemma4MlxSession:
                         cancel_event=cancel_event,
                     )
                 else:
-                    gen = eng.finish_user_audio_and_stream_reply(
+                    gen = eng.finish_user_audio_and_start_reply(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
@@ -147,7 +147,7 @@ class Gemma4MlxSession:
                 eng = self.engine._eng
                 assert eng is not None
                 if self.engine._current_session_id != self.session_id:
-                    eng.init_system_prompt(self.system_prompt)
+                    eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
 
                 gen = eng.stream_reply_from_text_turn(
@@ -202,8 +202,9 @@ class Gemma4MlxVoiceEngine:
         self.adapter_path = adapter_path
 
         def _load_on_mlx_thread() -> None:
-            from gemma4_streaming_engine import DEFAULT_GEMMA4_E4B_MODEL, Gemma4StreamingEngine
+            from gemma4_streaming_engine import DEFAULT_GEMMA4_E4B_MODEL, StreamingGemma4VoiceEngine
             from gemma4_versions import resolve_lora_adapter
+            from indic_svara_tts import SHARED_MLX_LOCK
 
             mid = self.model_id or os.environ.get("MLX_MODEL_ID") or DEFAULT_GEMMA4_E4B_MODEL
             repo_root = Path(__file__).resolve().parents[1]
@@ -216,11 +217,12 @@ class Gemma4MlxVoiceEngine:
             if stage_cb is not None:
                 stage_cb(f"loading_gemma4_mlx:{mid}")
             t0 = time.monotonic()
-            self._eng = Gemma4StreamingEngine(
+            self._eng = StreamingGemma4VoiceEngine(
                 model_id=mid,
                 adapter_path=resolved_adapter,
                 mmap_ple=True,
                 audio_quant_bits=0,
+                mlx_lock=SHARED_MLX_LOCK,
             )
             dt = time.monotonic() - t0
             print(
@@ -234,7 +236,7 @@ class Gemma4MlxVoiceEngine:
         def _init() -> None:
             assert self._eng is not None
             if force_reset or self._current_session_id != session_id:
-                self._eng.init_system_prompt(system_prompt)
+                self._eng.set_system_prompt(system_prompt)
                 self._current_session_id = session_id
 
         self._executor.submit(_init).result()
@@ -276,11 +278,14 @@ class MlxTTSRouter:
                     self.backend = "maya2"
 
             try:
-                from indic_maya2_tts import Maya2MLXVoiceEngine
+                from indic_maya2_tts import Maya2IndicTTSEngine
+                from indic_svara_tts import SHARED_MLX_LOCK
 
-                self._engine = Maya2MLXVoiceEngine(
+                self._engine = Maya2IndicTTSEngine(
                     gender=self.gender,
                     voice_override=self.voice_override,
+                    preload=True,
+                    mlx_lock=SHARED_MLX_LOCK,
                 )
                 print(f"[MlxTTS] Maya2-Native MLX ready (gender={self.gender}).", flush=True)
             except Exception as exc:
