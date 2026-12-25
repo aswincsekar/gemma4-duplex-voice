@@ -132,6 +132,12 @@ class Gemma4MlxSession:
                 eng.begin_user_audio_turn(prefix_text=prefix_text)
                 self._active_turn_open = True
             elif bool(getattr(eng, "has_active_speculative_draft", False)):
+                # Only abort an active idle speculative draft if this incoming chunk actually has speech!
+                # Trailing silence frames during an EoT pause should keep the draft intact (no churn).
+                chunk_peak = float(np.max(np.abs(wav))) if wav.size else 0.0
+                chunk_rms = float(np.sqrt(np.mean(wav.astype(np.float64) ** 2) + 1e-12)) if wav.size else 0.0
+                if chunk_peak < 0.018 and chunk_rms < 0.006:
+                    return 0
                 # User resumed talking after a pause -> <0.3 ms lossless rollback!
                 eng.abort_speculative_draft()
 
@@ -209,8 +215,18 @@ class Gemma4MlxSession:
                     tail = wav[already_streamed_samples:]
                     if tail.size > 0:
                         if bool(getattr(eng, "has_active_speculative_draft", False)):
-                            tail_rms = float(np.sqrt(np.mean(tail.astype(np.float64) ** 2) + 1e-12))
-                            if tail_rms > 0.014:
+                            # Check peak and 80ms-windowed max RMS so trailing words ("... and Canada")
+                            # padded with endpoint silence are NEVER silently dropped!
+                            tail_peak = float(np.max(np.abs(tail)))
+                            win = 1280  # 80 ms @ 16 kHz
+                            max_win_rms = 0.0
+                            for w0 in range(0, tail.size, win):
+                                seg = tail[w0 : w0 + win]
+                                if seg.size > 0:
+                                    r = float(np.sqrt(np.mean(seg.astype(np.float64) ** 2) + 1e-12))
+                                    if r > max_win_rms:
+                                        max_win_rms = r
+                            if max_win_rms > 0.007 or tail_peak > 0.022:
                                 eng.abort_speculative_draft()
                                 eng.stream_user_audio_chunk(tail, min_tokens=1)
                         else:

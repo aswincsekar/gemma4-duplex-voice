@@ -808,3 +808,120 @@ def parse_prefetch_tool_output(
                     args_obj = raw_j
             _add(cname, args_obj)
     return out
+
+
+_ENTITY_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "uk": ("uk", "u.k.", "united kingdom", "britain", "great britain"),
+    "u.k.": ("uk", "u.k.", "united kingdom", "britain", "great britain"),
+    "united kingdom": ("uk", "u.k.", "united kingdom", "britain", "great britain"),
+    "us": ("us", "u.s.", "usa", "united states", "america"),
+    "usa": ("us", "u.s.", "usa", "united states", "america"),
+    "united states": ("us", "u.s.", "usa", "united states", "america"),
+    "uae": ("uae", "united arab emirates"),
+    "united arab emirates": ("uae", "united arab emirates"),
+}
+
+_COMPOUND_FACT_RE = re.compile(
+    r"\b(?P<role>(?:current\s+)?(?:prime\s+minister|chief\s+minister|president|governor|mayor|capital|population|ceo|leader))\s+"
+    r"(?:of|for)\s+"
+    r"(?P<a>(?:the\s+)?[A-Za-z][A-Za-z.\s]{1,26}?)\s+"
+    r"(?:and|&|as\s+well\s+as)\s+"
+    r"(?P<b>(?:the\s+)?[A-Za-z][A-Za-z.\s]{1,26}?)"
+    r"(?=\s*(?:[?.!,]|$|\b(?:right\s+now|currently|today|now|please)\b))",
+    re.IGNORECASE,
+)
+
+_COMPOUND_WEATHER_RE = re.compile(
+    r"\b(?:weather|temperature|forecast)\s+(?:in|for|at)\s+"
+    r"(?P<a>[A-Za-z][A-Za-z.\s]{1,24}?)\s+"
+    r"(?:and|&)\s+"
+    r"(?P<b>[A-Za-z][A-Za-z.\s]{1,24}?)"
+    r"(?=\s*(?:[?.!,]|$|\b(?:right\s+now|currently|today|tomorrow|now|please)\b))",
+    re.IGNORECASE,
+)
+
+_COMPOUND_TIME_RE = re.compile(
+    r"\btime\s+(?:in|at)\s+"
+    r"(?P<a>[A-Za-z][A-Za-z.\s]{1,24}?)\s+"
+    r"(?:and|&)\s+"
+    r"(?P<b>[A-Za-z][A-Za-z.\s]{1,24}?)"
+    r"(?=\s*(?:[?.!,]|$|\b(?:right\s+now|currently|now|please)\b))",
+    re.IGNORECASE,
+)
+
+
+def _clean_entity(raw: str) -> str:
+    s = " ".join(str(raw or "").strip().strip(".,?!\"'").split())
+    s = re.sub(r"^(?:the|in|of|for)\s+", "", s, flags=re.IGNORECASE).strip()
+    return s
+
+
+def _entity_already_queried(entity: str, dispatched_texts: Sequence[str]) -> bool:
+    ent_l = _clean_entity(entity).lower()
+    if not ent_l:
+        return True
+    forms = _ENTITY_ALIASES.get(ent_l, (ent_l,))
+    for txt in dispatched_texts:
+        tl = txt.lower()
+        for f in forms:
+            if re.search(rf"\b{re.escape(f)}\b", tl):
+                return True
+    return False
+
+
+def detect_missing_compound_tool_calls(
+    heard_text: str,
+    dispatched_calls: Sequence[Dict[str, Any]],
+    *,
+    available_tools: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Detect a dropped second entity in a compound single-turn question (e.g. 'PM of UK and Canada').
+
+    When Gemma 4 emits only 1 tool call for a 2-entity question, returns the missing companion
+    read-only tool call(s) so both entities run in parallel and coalesce into one reply.
+    """
+    txt = " ".join(str(heard_text or "").strip().split())
+    if not txt or not dispatched_calls:
+        return []
+    avail_set = {str(t).strip().lower() for t in (available_tools or []) if str(t).strip()}
+    by_tool: Dict[str, List[str]] = {}
+    for c in dispatched_calls:
+        if not isinstance(c, dict):
+            continue
+        nm = str(c.get("name") or "").strip().lower()
+        args = c.get("args") or {}
+        if nm:
+            by_tool.setdefault(nm, []).append(json.dumps(args, ensure_ascii=False))
+
+    missing: List[Dict[str, Any]] = []
+
+    if "world_fact" in by_tool and (not avail_set or "world_fact" in avail_set):
+        m = _COMPOUND_FACT_RE.search(txt)
+        if m:
+            role = " ".join(m.group("role").split())
+            if not role.lower().startswith("current "):
+                role = f"current {role}"
+            for grp in ("a", "b"):
+                ent = _clean_entity(m.group(grp))
+                if ent and len(ent.split()) <= 4 and not _entity_already_queried(ent, by_tool["world_fact"]):
+                    missing.append(
+                        {"action": "TOOL", "name": "world_fact", "args": {"query": f"{role} of {ent}"}}
+                    )
+
+    if "check_weather" in by_tool and (not avail_set or "check_weather" in avail_set):
+        m = _COMPOUND_WEATHER_RE.search(txt)
+        if m:
+            for grp in ("a", "b"):
+                ent = _clean_entity(m.group(grp))
+                if ent and len(ent.split()) <= 3 and not _entity_already_queried(ent, by_tool["check_weather"]):
+                    missing.append({"action": "TOOL", "name": "check_weather", "args": {"location": ent}})
+
+    if "get_time" in by_tool and (not avail_set or "get_time" in avail_set):
+        m = _COMPOUND_TIME_RE.search(txt)
+        if m:
+            for grp in ("a", "b"):
+                ent = _clean_entity(m.group(grp))
+                if ent and len(ent.split()) <= 3 and not _entity_already_queried(ent, by_tool["get_time"]):
+                    missing.append({"action": "TOOL", "name": "get_time", "args": {"timezone": ent}})
+
+    return missing

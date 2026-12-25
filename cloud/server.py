@@ -49,6 +49,7 @@ from agents.duplex_overlap import (
     SAFE_PREFETCH_TOOLS,
     build_overlap_context_prefix,
     build_tools_hint_line,
+    detect_missing_compound_tool_calls,
 )
 from agents.eot_detector import (
     decide_turn_completeness,
@@ -716,12 +717,16 @@ async def ws_voice(ws: WebSocket) -> None:
     vt = DialogueVarietyTracker()
     cancel_ev = threading.Event()
     pcm_chunks: List[np.ndarray] = []
+    pcm_total_samples = 0
     stream_pending_samples: List[np.ndarray] = []
+    stream_queued_samples = 0
     streamed_sample_count = 0
+    stream_contiguous = True
     stream_prefill_lock = asyncio.Lock()
     prefetch_in_flight = False
     turn_prefetched_sigs: set[str] = set()
     turn_backchannels_sent = 0
+    turn_idle_draft_done = False
     overlap_chunks: List[np.ndarray] = []
     overlap_mode = False
     overlap_ctx: Dict[str, Any] = {}
@@ -767,6 +772,7 @@ async def ws_voice(ws: WebSocket) -> None:
         turn_id: str,
         wav_pcm: np.ndarray,
         eot_prob: Optional[float],
+        turn_dispatched_calls: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         if not hasattr(session, "transcribe_audio"):
             return
@@ -792,6 +798,41 @@ async def ws_voice(ws: WebSocket) -> None:
                     "latency_ms": heard.get("latency_ms", 0.0),
                 }
             )
+            # Multi-Entity Companion Safety Net: if the user asked about 2 entities in one turn
+            # (e.g. "Prime Minister of UK and Canada") and Gemma 4 only emitted 1 tool on Hop 0,
+            # immediately dispatch the missing companion read-only tool in parallel so both coalesce!
+            if txt and turn_dispatched_calls and not cancel_ev.is_set():
+                avail_names = list(getattr(task_mgr, "_specs", {}).keys())
+                missing_cmds = detect_missing_compound_tool_calls(
+                    txt,
+                    turn_dispatched_calls,
+                    available_tools=avail_names,
+                )
+                if missing_cmds:
+                    calls_out_c: List[Dict[str, Any]] = []
+                    sync_c, _ = _dispatch_cmds_cloud(
+                        missing_cmds,
+                        task_mgr,
+                        world_model=wm,
+                        session_state=session_state,
+                        applied_rules_by_tool=applied_rules_by_tool,
+                        dispatched_calls=calls_out_c,
+                    )
+                    print(
+                        f"  [CompoundGuard] Dispatched missing companion tool(s): "
+                        f"{[c.get('args') for c in calls_out_c]}",
+                        flush=True,
+                    )
+                    await ws.send_json(
+                        {
+                            "type": "tool_dispatch",
+                            "tools": [str(c.get("name") or "") for c in calls_out_c],
+                            "calls": calls_out_c,
+                            "forked": True,
+                        }
+                    )
+                    for s_idx, (s_name, s_pay) in enumerate(sync_c):
+                        result_q.put_nowait((f"comp_{turn_id}_{s_idx}", s_name, s_pay))
         except Exception as exc:
             print(f"  [Gemma4 Heard] probe skipped ({exc})", flush=True)
 
@@ -955,11 +996,13 @@ async def ws_voice(ws: WebSocket) -> None:
         if esc_mgr is not None and text_in:
             esc_mgr.record_turn("user", text_in)
 
+        turn_dispatched_calls: List[Dict[str, Any]] = []
         threading.Thread(target=_gen_worker, daemon=True).start()
         while True:
             kind, payload = await ev_q.get()
             if kind == "tool_dispatch":
                 calls = payload if isinstance(payload, list) else []
+                turn_dispatched_calls.extend([c for c in calls if isinstance(c, dict)])
                 tool_names = [str(c.get("name") or "") if isinstance(c, dict) else str(c) for c in calls]
                 if calls and isinstance(calls[-1], dict):
                     last_dispatched_tool = f"{calls[-1].get('name', '')}({json.dumps(calls[-1].get('args', {}), ensure_ascii=False)})"
@@ -1005,7 +1048,14 @@ async def ws_voice(ws: WebSocket) -> None:
                     and not cancel_ev.is_set()
                     and hasattr(session, "transcribe_audio")
                 ):
-                    asyncio.create_task(_emit_user_heard_async(turn_id, audio_pcm.copy(), turn_eot_prob))
+                    asyncio.create_task(
+                        _emit_user_heard_async(
+                            turn_id,
+                            audio_pcm.copy(),
+                            turn_eot_prob,
+                            list(turn_dispatched_calls),
+                        )
+                    )
                 break
             elif kind == "error":
                 await ws.send_json({"type": "error", "message": payload})
@@ -1020,8 +1070,13 @@ async def ws_voice(ws: WebSocket) -> None:
             while True:
                 tid, tname, payload = await result_q.get()
                 notes = [(tid, tname, payload)]
-                # Coalesce parallel tools completing within 80 ms into one natural briefing
+                # Coalesce parallel tools completing together into one natural briefing
+                # (wait up to 0.55s if a companion sibling tool is still actively in flight)
                 await asyncio.sleep(0.08)
+                if bool(getattr(task_mgr, "has_active_tasks", False)):
+                    coalesce_deadline = time.monotonic() + 0.55
+                    while result_q.empty() and bool(getattr(task_mgr, "has_active_tasks", False)) and time.monotonic() < coalesce_deadline:
+                        await asyncio.sleep(0.04)
                 while not result_q.empty():
                     notes.append(result_q.get_nowait())
 
@@ -1116,26 +1171,31 @@ async def ws_voice(ws: WebSocket) -> None:
         active_turn_task = None
 
     async def _flush_streaming_audio_chunk(chunk_pcm: np.ndarray, prefix_for_open: str = "") -> None:
-        nonlocal streamed_sample_count
+        nonlocal streamed_sample_count, stream_contiguous, turn_idle_draft_done
         if not hasattr(session, "push_streaming_audio"):
             return
         async with stream_prefill_lock:
-            if turn_run_lock.locked() or overlap_mode:
+            if turn_run_lock.locked() or overlap_mode or not stream_contiguous:
+                stream_contiguous = False
                 return
             try:
-                await loop.run_in_executor(
+                pushed_toks = await loop.run_in_executor(
                     None,
                     lambda: session.push_streaming_audio(chunk_pcm, prefix_text=prefix_for_open),
                 )
                 streamed_sample_count += int(chunk_pcm.size)
+                if pushed_toks > 0:
+                    turn_idle_draft_done = False
             except Exception as exc:
+                stream_contiguous = False
                 print(f"  [StreamPrefill] skipped chunk ({exc})", flush=True)
 
     async def _run_speculative_idle_draft() -> None:
-        if not hasattr(session, "speculative_idle_step"):
+        nonlocal turn_idle_draft_done
+        if turn_idle_draft_done or not hasattr(session, "speculative_idle_step"):
             return
         async with stream_prefill_lock:
-            if turn_run_lock.locked() or overlap_mode or streamed_sample_count <= 0:
+            if turn_idle_draft_done or turn_run_lock.locked() or overlap_mode or not stream_contiguous or streamed_sample_count <= 0:
                 return
             try:
                 res = await loop.run_in_executor(
@@ -1143,6 +1203,7 @@ async def ws_voice(ws: WebSocket) -> None:
                     lambda: session.speculative_idle_step(budget_ms=130.0, max_draft_tokens=18),
                 )
                 if res.get("drafted_tokens", 0) > 0:
+                    turn_idle_draft_done = True
                     print(
                         f"  [SpecListen WS] idle-drafted {res['drafted_tokens']} tok (eos={res.get('finished')})",
                         flush=True,
@@ -1199,7 +1260,7 @@ async def ws_voice(ws: WebSocket) -> None:
             prefetch_in_flight = False
 
     async def _abort_streaming_audio_if_open() -> None:
-        nonlocal streamed_sample_count
+        nonlocal streamed_sample_count, stream_queued_samples, pcm_total_samples, stream_contiguous, turn_idle_draft_done
         stream_pending_samples.clear()
         if streamed_sample_count > 0 and hasattr(session, "abort_streaming_audio"):
             async with stream_prefill_lock:
@@ -1208,6 +1269,10 @@ async def ws_voice(ws: WebSocket) -> None:
                 except Exception:
                     pass
         streamed_sample_count = 0
+        stream_queued_samples = 0
+        pcm_total_samples = 0
+        stream_contiguous = True
+        turn_idle_draft_done = False
 
     async def _launch_turn(
         audio_pcm: Optional[np.ndarray] = None,
@@ -1216,17 +1281,27 @@ async def ws_voice(ws: WebSocket) -> None:
         pre_heard_text: Optional[str] = None,
         use_streamed_prefix: bool = False,
     ) -> None:
-        nonlocal active_turn_task, pending_overlap_prefix, streamed_sample_count, turn_backchannels_sent
+        nonlocal active_turn_task, pending_overlap_prefix, streamed_sample_count, stream_queued_samples
+        nonlocal pcm_total_samples, stream_contiguous, turn_backchannels_sent, turn_idle_draft_done
         await _cancel_active_turn()
         eff_prefix = prefix_text
         if not eff_prefix and pending_overlap_prefix:
             eff_prefix = pending_overlap_prefix
             pending_overlap_prefix = ""
 
-        # Wait for any in-flight incremental Conformer chunk before finalizing the turn
+        # Wait for any in-flight incremental Conformer chunk before finalizing the turn;
+        # ONLY reuse already_streamed_samples when the streamed prefix is strictly contiguous from index 0!
         async with stream_prefill_lock:
-            already_n = streamed_sample_count if (use_streamed_prefix and audio_pcm is not None) else 0
+            already_n = (
+                streamed_sample_count
+                if (use_streamed_prefix and stream_contiguous and audio_pcm is not None and streamed_sample_count <= audio_pcm.size)
+                else 0
+            )
             streamed_sample_count = 0
+            stream_queued_samples = 0
+            pcm_total_samples = 0
+            stream_contiguous = True
+            turn_idle_draft_done = False
             stream_pending_samples.clear()
         turn_prefetched_sigs.clear()
         turn_backchannels_sent = 0
@@ -1257,19 +1332,24 @@ async def ws_voice(ws: WebSocket) -> None:
             return []
         return [r for r in wm.summary().get("active_rules", [])[:12]]
 
-    await ws.send_json(
-        {
-            "type": "ready",
-            "session_id": session_id,
-            "version": "14.0.0",
-            "engine_backend": STATE.engine_backend,
-            "tts_backend": getattr(STATE.tts, "backend", "none"),
-            "profile": bundle.profile,
-            "tools": t_info["active_tools"],
-            "tts": tts_enabled,
-            "world_model_rules": _wm_rules_snapshot(),
-        }
-    )
+    try:
+        await ws.send_json(
+            {
+                "type": "ready",
+                "session_id": session_id,
+                "version": "14.5.0",
+                "engine_backend": STATE.engine_backend,
+                "tts_backend": getattr(STATE.tts, "backend", "none"),
+                "profile": bundle.profile,
+                "tools": t_info["active_tools"],
+                "tts": tts_enabled,
+                "world_model_rules": _wm_rules_snapshot(),
+            }
+        )
+    except WebSocketDisconnect:
+        pump_task.cancel()
+        STATE.active_sessions = max(0, STATE.active_sessions - 1)
+        return
 
     try:
         audio_chunk_seq = 0
@@ -1283,19 +1363,28 @@ async def ws_voice(ws: WebSocket) -> None:
                     if overlap_mode:
                         overlap_chunks.append(arr)
                     else:
+                        prev_total = pcm_total_samples
                         pcm_chunks.append(arr)
+                        pcm_total_samples += int(arr.size)
                         # Live incremental Conformer + L0..23 streaming prefill while user speaks!
-                        if hasattr(session, "push_streaming_audio") and not turn_run_lock.locked():
-                            stream_pending_samples.append(arr)
-                            pend_n = sum(int(x.size) for x in stream_pending_samples)
-                            if pend_n >= 2560 and not stream_prefill_lock.locked():
-                                batch = np.concatenate(stream_pending_samples)
-                                stream_pending_samples.clear()
-                                open_pfx = ""
-                                if streamed_sample_count == 0 and pending_overlap_prefix:
-                                    open_pfx = pending_overlap_prefix
-                                    pending_overlap_prefix = ""
-                                asyncio.create_task(_flush_streaming_audio_chunk(batch, open_pfx))
+                        # Enforce strict contiguity from sample 0 so wav[already_streamed_samples:] NEVER misaligns.
+                        if hasattr(session, "push_streaming_audio") and stream_contiguous:
+                            if turn_run_lock.locked():
+                                stream_contiguous = False
+                            elif stream_queued_samples == prev_total:
+                                stream_pending_samples.append(arr)
+                                stream_queued_samples += int(arr.size)
+                                pend_n = sum(int(x.size) for x in stream_pending_samples)
+                                if pend_n >= 2560 and not stream_prefill_lock.locked():
+                                    batch = np.concatenate(stream_pending_samples)
+                                    stream_pending_samples.clear()
+                                    open_pfx = ""
+                                    if streamed_sample_count == 0 and pending_overlap_prefix:
+                                        open_pfx = pending_overlap_prefix
+                                        pending_overlap_prefix = ""
+                                    asyncio.create_task(_flush_streaming_audio_chunk(batch, open_pfx))
+                            else:
+                                stream_contiguous = False
                     audio_chunk_seq += 1
                     last_audio_chunk_at = time.monotonic()
             elif msg.get("text") is not None:
@@ -1560,9 +1649,13 @@ async def ws_voice(ws: WebSocket) -> None:
                     if keep_audio and overlap_chunks:
                         pcm_chunks.extend(overlap_chunks)
                         overlap_chunks.clear()
+                        pcm_total_samples = sum(int(x.size) for x in pcm_chunks)
+                        stream_contiguous = False
                     else:
                         pcm_chunks.clear()
                         overlap_chunks.clear()
+                        pcm_total_samples = 0
+                        stream_contiguous = True
                     overlap_mode = False
                     hp = str(data.get("heard_prefix") or overlap_ctx.get("heard_prefix") or "")
                     rem = str(data.get("unspoken_remainder") or overlap_ctx.get("unspoken_remainder") or "")

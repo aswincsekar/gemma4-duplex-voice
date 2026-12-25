@@ -300,8 +300,9 @@ def build_v10_compact_prompt(
     today = datetime.date.today().strftime("%B %d, %Y")
     extra: List[str] = [f"\nToday's date is {today}."]
     extra.append(
-        'Live Facts Rule: For ANY current Chief Minister/CM, Prime Minister/PM, President, Governor, CEO, officeholder, or live news/weather/fact, '
-        'ALWAYS emit `<TOOL name="world_fact" args=\'{"query": "..."}\' />` (valid JSON, never `call:...`) FIRST — NEVER answer current leaders from memory!'
+        'Live Facts Rule: For ANY current CM/PM/President/Governor/CEO or live weather/fact, '
+        'emit `<TOOL name="world_fact" args=\'{"query": "..."}\' />` (valid JSON, never `call:...`) FIRST — NEVER guess from memory! '
+        'For 2+ entities (e.g. "PM of UK and Canada"), emit one `<TOOL .../>` per entity in parallel.'
     )
     extra.append("For local time when no city is specified, immediately call `get_time` with `{\"timezone\": \"local\"}`.")
     if enable_escalation:

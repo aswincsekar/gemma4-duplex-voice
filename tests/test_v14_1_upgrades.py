@@ -752,6 +752,35 @@ def test_parse_overlap_replace_cancel_and_prefetch_safety() -> None:
     assert pf[0]["name"] == "check_weather"
     assert pf[0]["args"] == {"location": "Chennai"}
 
+    # Multi-entity compound companion guard ("Prime Minister of UK and Canada", "weather in Chennai and Mumbai")
+    from agents.duplex_overlap import detect_missing_compound_tool_calls
+
+    m_pm = detect_missing_compound_tool_calls(
+        "Who is the Prime Minister of UK and Canada?",
+        [{"name": "world_fact", "args": {"query": "current Prime Minister of the United Kingdom"}}],
+    )
+    assert len(m_pm) == 1
+    assert m_pm[0]["name"] == "world_fact"
+    assert "Canada" in m_pm[0]["args"]["query"]
+
+    # If both UK and Canada were already dispatched, emit 0 duplicates
+    m_pm_both = detect_missing_compound_tool_calls(
+        "Who is the Prime Minister of UK and Canada?",
+        [
+            {"name": "world_fact", "args": {"query": "current Prime Minister of the United Kingdom"}},
+            {"name": "world_fact", "args": {"query": "current Prime Minister of Canada"}},
+        ],
+    )
+    assert m_pm_both == []
+
+    m_wx = detect_missing_compound_tool_calls(
+        "What is the weather in Chennai and Mumbai right now?",
+        [{"name": "check_weather", "args": {"location": "Chennai"}}],
+    )
+    assert len(m_wx) == 1
+    assert m_wx[0]["name"] == "check_weather"
+    assert m_wx[0]["args"]["location"] == "Mumbai"
+
 
 def test_ws_voice_streaming_prefill_backchannel_prefetch_and_steering(monkeypatch) -> None:
     """End-to-end WS test for #1 streaming prefill, #2 prefetch, #3 assistant backchannel, #4 replace/cancel."""
