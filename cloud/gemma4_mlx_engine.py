@@ -73,10 +73,11 @@ class Gemma4MlxSession:
         *,
         active_assistant_text: str = "",
         last_tool_hint: str = "",
+        active_tools_hint: str = "",
         tools_hint: str = "",
         available_tools: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Run zero-weight Gemma 4 E4B dual-lane overlap & background tool-fork probe on MLX thread."""
+        """Run zero-weight Gemma 4 E4B dual-lane overlap, steering & background tool-fork probe on MLX thread."""
         wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
 
         def _analyze() -> Dict[str, Any]:
@@ -85,17 +86,101 @@ class Gemma4MlxSession:
                 wav,
                 active_assistant_text=active_assistant_text,
                 last_tool_hint=last_tool_hint,
+                active_tools_hint=active_tools_hint,
                 tools_hint=tools_hint,
                 available_tools=available_tools,
             )
 
         return self.engine._executor.submit(_analyze).result()
 
+    def prefetch_tools(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        available_tools: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Run zero-weight mid-sentence read-only tool pre-fetch probe on MLX thread."""
+        wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+
+        def _prefetch() -> Dict[str, Any]:
+            assert self.engine._eng is not None
+            return self.engine._eng.prefetch_tools_from_partial_audio(
+                wav,
+                available_tools=available_tools,
+            )
+
+        return self.engine._executor.submit(_prefetch).result()
+
+    def push_streaming_audio(self, pcm_16k: np.ndarray, *, prefix_text: str = "") -> int:
+        """Incrementally prefill 16 kHz audio into Gemma 4 Conformer + L0..23 while the user is speaking!"""
+        wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        if wav.size == 0:
+            return 0
+
+        def _push() -> int:
+            eng = self.engine._eng
+            assert eng is not None
+            if self.engine._current_session_id != self.session_id:
+                eng.set_system_prompt(self.system_prompt)
+                self.engine._current_session_id = self.session_id
+                self._active_turn_open = False
+            elif not self._active_turn_open and getattr(eng, "kv_seq_len", 0) > 10000:
+                print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
+                eng.reset_conversation()
+
+            if not self._active_turn_open:
+                eng.begin_user_audio_turn(prefix_text=prefix_text)
+                self._active_turn_open = True
+            elif bool(getattr(eng, "has_active_speculative_draft", False)):
+                # User resumed talking after a pause -> <0.3 ms lossless rollback!
+                eng.abort_speculative_draft()
+
+            n_tok, _ = eng.stream_user_audio_chunk(wav, min_tokens=4)
+            return int(n_tok)
+
+        return self.engine._executor.submit(_push).result()
+
+    def speculative_idle_step(self, *, budget_ms: float = 140.0, max_draft_tokens: int = 20) -> Dict[str, Any]:
+        """Pre-decode under silence hypothesis while waiting on EoT (0-1 ms post-endpoint TTFT!)."""
+
+        def _draft() -> Dict[str, Any]:
+            eng = self.engine._eng
+            if eng is None or not self._active_turn_open or not getattr(eng, "_audio_turn_open", False):
+                return {"drafted_tokens": 0, "finished": False}
+            if bool(getattr(eng, "has_active_speculative_draft", False)):
+                return {
+                    "drafted_tokens": int(getattr(eng, "speculative_draft_token_count", 0)),
+                    "finished": bool(getattr(eng, "speculative_draft_done", False)),
+                }
+            d = eng.speculative_draft_during_idle(
+                max_draft_tokens=max_draft_tokens,
+                budget_ms=budget_ms,
+                temperature=0.0,
+                tool_temperature=0.15,
+            )
+            if d is None:
+                return {"drafted_tokens": 0, "finished": False}
+            return {"drafted_tokens": len(d.draft_ids), "finished": bool(d.finished_eos)}
+
+        return self.engine._executor.submit(_draft).result()
+
+    def abort_streaming_audio(self) -> None:
+        """Roll back an open streaming user audio turn losslessly."""
+
+        def _abort() -> None:
+            eng = self.engine._eng
+            if eng is not None and (self._active_turn_open or getattr(eng, "_audio_turn_open", False)):
+                eng.abort_user_audio_turn()
+            self._active_turn_open = False
+
+        self.engine._executor.submit(_abort).result()
+
     def stream_audio_turn(
         self,
         pcm_16k: np.ndarray,
         *,
         prefix_text: str = "",
+        already_streamed_samples: int = 0,
         max_tokens: int = 140,
         temperature: float = 0.50,
         top_p: float = 0.90,
@@ -114,21 +199,37 @@ class Gemma4MlxSession:
                 if self.engine._current_session_id != self.session_id:
                     eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
-                elif getattr(eng, "kv_seq_len", 0) > 10000:
+                    self._active_turn_open = False
+                elif not self._active_turn_open and getattr(eng, "kv_seq_len", 0) > 10000:
                     print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
                     eng.reset_conversation()
 
-                # Feed in 160 ms streaming chunks so causal Conformer matches live duplex mode
-                eng.begin_user_audio_turn(prefix_text=prefix_text)
-                step_n = 2560  # 160 ms @ 16 kHz
-                for pos in range(0, wav.size, step_n):
-                    if cancel_event is not None and cancel_event.is_set():
+                # Reuse live incrementally-prefilled Conformer + KV state when available!
+                if self._active_turn_open and getattr(eng, "_audio_turn_open", False) and already_streamed_samples > 0:
+                    tail = wav[already_streamed_samples:]
+                    if tail.size > 0:
+                        if bool(getattr(eng, "has_active_speculative_draft", False)):
+                            tail_rms = float(np.sqrt(np.mean(tail.astype(np.float64) ** 2) + 1e-12))
+                            if tail_rms > 0.014:
+                                eng.abort_speculative_draft()
+                                eng.stream_user_audio_chunk(tail, min_tokens=1)
+                        else:
+                            eng.stream_user_audio_chunk(tail, min_tokens=1)
+                else:
+                    if self._active_turn_open or getattr(eng, "_audio_turn_open", False):
                         eng.abort_user_audio_turn()
-                        out_q.put(("done", {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0, "cancelled": True}))
-                        return
-                    chunk = wav[pos : pos + step_n]
-                    if chunk.size > 0:
-                        eng.stream_user_audio_chunk(chunk, min_tokens=1)
+                    eng.begin_user_audio_turn(prefix_text=prefix_text)
+                    self._active_turn_open = True
+                    step_n = 2560  # 160 ms @ 16 kHz
+                    for pos in range(0, wav.size, step_n):
+                        if cancel_event is not None and cancel_event.is_set():
+                            eng.abort_user_audio_turn()
+                            self._active_turn_open = False
+                            out_q.put(("done", {"text": "", "ttft_ms": 0.0, "decode_tok_per_sec": 0.0, "cancelled": True}))
+                            return
+                        chunk = wav[pos : pos + step_n]
+                        if chunk.size > 0:
+                            eng.stream_user_audio_chunk(chunk, min_tokens=1)
 
                 use_spec = bool(getattr(eng, "has_active_speculative_draft", False)) or hasattr(
                     eng, "finish_user_audio_with_speculative_listening"
@@ -160,6 +261,8 @@ class Gemma4MlxSession:
                         out_q.put(("step", MlxTokenStep(token_id=tok_id, text_piece=str(piece))))
                 except StopIteration as stop:
                     stats = stop.value or {}
+                finally:
+                    self._active_turn_open = False
                 # If user barged in mid-reply, cleanly close the interrupted `<|turn>model\n` turn so
                 # the next user turn is NEVER concatenated inside an unclosed model turn!
                 if (
@@ -171,6 +274,7 @@ class Gemma4MlxSession:
                     eng.prefill_text_ids_fast(eng._model_close_ids)
                 out_q.put(("done", stats))
             except Exception as exc:
+                self._active_turn_open = False
                 out_q.put(("error", exc))
 
         self.engine._executor.submit(_worker)
@@ -205,9 +309,14 @@ class Gemma4MlxSession:
                 if self.engine._current_session_id != self.session_id:
                     eng.set_system_prompt(self.system_prompt)
                     self.engine._current_session_id = self.session_id
-                elif getattr(eng, "kv_seq_len", 0) > 10000:
-                    print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
-                    eng.reset_conversation()
+                    self._active_turn_open = False
+                else:
+                    if self._active_turn_open or getattr(eng, "_audio_turn_open", False):
+                        eng.abort_user_audio_turn()
+                        self._active_turn_open = False
+                    if getattr(eng, "kv_seq_len", 0) > 10000:
+                        print(f"[MlxServerEngine] KV hygiene reset (kv={eng.kv_seq_len} > 10000)", flush=True)
+                        eng.reset_conversation()
 
                 gen = eng.stream_reply_from_text_turn(
                     str(text),
@@ -300,10 +409,11 @@ class Gemma4MlxVoiceEngine:
             eot_ms = self._eng.init_eot_probe()
             asr_ms = self._eng.init_asr_probe()
             fork_ms = self._eng.init_overlap_fork_probe()
+            pf_ms = self._eng.init_prefetch_probe()
             dt = time.monotonic() - t0
             print(
                 f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s "
-                f"(EoT={eot_ms:.0f}ms, ASR={asr_ms:.0f}ms, Fork={fork_ms:.0f}ms) | "
+                f"(EoT={eot_ms:.0f}ms, ASR={asr_ms:.0f}ms, Fork={fork_ms:.0f}ms, Prefetch={pf_ms:.0f}ms) | "
                 f"model={mid} | adapter={resolved_adapter or 'none'}",
                 flush=True,
             )
@@ -338,6 +448,9 @@ class MlxTTSRouter:
         self.voice_override = voice_override
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemma4_mlx_tts")
         self._engine: Any = None
+        self._backchannel_clips: List[Tuple[str, bytes]] = []
+        self._bc_idx: int = 0
+        self._bc_lock = threading.Lock()
 
         if self.backend == "none":
             print("[MlxTTS] Zero-TTS mode enabled.", flush=True)
@@ -371,6 +484,32 @@ class MlxTTSRouter:
                 self.backend = "none"
 
         self._executor.submit(_load).result()
+        if self.backend != "none" and self._engine is not None:
+            threading.Thread(target=self._prewarm_backchannels, daemon=True).start()
+
+    def _prewarm_backchannels(self) -> None:
+        """Pre-synthesize tiny soft active-listening backchannel clips (0 ms runtime cost!)."""
+        for phrase in ("Mm-hmm.", "Right.", "Got it."):
+            try:
+                parts: List[np.ndarray] = []
+                for wav, _ in self.synthesize_stream(phrase):
+                    parts.append(np.asarray(wav, dtype=np.float32).reshape(-1))
+                if parts:
+                    clip = np.concatenate(parts)
+                    clip = clip[: int(0.55 * 24000)] * 0.42
+                    with self._bc_lock:
+                        self._backchannel_clips.append((phrase, clip.astype(np.float32).tobytes()))
+            except Exception:
+                continue
+
+    def get_backchannel_clip(self) -> Optional[Tuple[str, bytes]]:
+        """Return the next pre-cached soft active-listening backchannel `(label, pcm24k_f32_bytes)`."""
+        with self._bc_lock:
+            if not self._backchannel_clips:
+                return None
+            item = self._backchannel_clips[self._bc_idx % len(self._backchannel_clips)]
+            self._bc_idx += 1
+            return item
 
     def synthesize_stream(
         self,

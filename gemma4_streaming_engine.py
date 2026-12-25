@@ -966,6 +966,8 @@ class StreamingGemma4VoiceEngine:
         self._asr_probe_snap: Optional[List[Dict[str, Any]]] = None
         self._overlap_fork_probe_cache: Optional[List[Any]] = None
         self._overlap_fork_probe_snap: Optional[List[Dict[str, Any]]] = None
+        self._prefetch_probe_cache: Optional[List[Any]] = None
+        self._prefetch_probe_snap: Optional[List[Dict[str, Any]]] = None
 
         # Persistent KV cache (only 24 primary layers! Layers 24..41 share KV from <24)
         self.first_kv_shared_idx = int(self.text_model.first_kv_shared_layer_idx)  # 24
@@ -1497,24 +1499,28 @@ class StreamingGemma4VoiceEngine:
     # ── v14.4 Dual-Lane Full-Duplex Overlap & Background Tool-Fork Probe ──
 
     _OVERLAP_FORK_PROMPT = (
-        "You are a real-time full-duplex voice overlap router. The user spoke WHILE the assistant was speaking.\n"
+        "You are a real-time full-duplex voice overlap router. The user spoke WHILE the assistant was speaking or running a tool.\n"
         "Output ONLY 2 or 3 plain lines (no markdown, no explanation):\n"
-        "INTENT: BACKCHANNEL | ADDITIVE | INTERRUPT | NOISE\n"
+        "INTENT: BACKCHANNEL | ADDITIVE | REPLACE_TOOL | CANCEL_TOOL | INTERRUPT | NOISE\n"
         "HEARD: <exact words user said>\n"
-        "TOOL: <tool_name> <json_args>  (REQUIRED whenever INTENT is ADDITIVE and a listed tool fetches the added item)\n\n"
+        "TOOL: <tool_name> <json_args>  (REQUIRED whenever INTENT is ADDITIVE or REPLACE_TOOL and a listed tool fetches the item)\n\n"
         "Rules:\n"
         "- BACKCHANNEL: minimal acknowledgement only ('mm', 'uh-huh', 'yeah', 'okay', 'right', 'nice', 'got it', 'haan', 'aama') -> assistant keeps talking.\n"
         "- ADDITIVE: user adds another city/item/query WITHOUT cancelling what the assistant is currently saying "
-        "(e.g. 'and also New Delhi', 'also check Mumbai', 'what about Tokyo too?', 'oh and set a 5 minute timer', 'and humidity too'). "
-        "Always emit the matching TOOL line for live data (weather, facts, search, time, timer, currency, etc.)!\n"
-        "- INTERRUPT: user explicitly stops, corrects, cancels, or pivots away ('stop', 'wait', 'hold on', 'never mind', 'forget that', "
-        "'sorry what did you say?', or an unrelated question).\n"
+        "(e.g. 'and also New Delhi', 'also check Mumbai', 'what about Tokyo too?', 'oh and set a 5 minute timer').\n"
+        "- REPLACE_TOOL: user corrects/replaces the running or just-requested tool target ('oh wait, I meant Kochi instead', 'no, check Mumbai instead of Chennai', 'switch that to Tokyo'). Always emit the replacement TOOL line!\n"
+        "- CANCEL_TOOL: user ONLY cancels a background lookup/tool without asking a new question ('cancel that lookup', 'don't check that', 'never mind checking that').\n"
+        "- INTERRUPT: user explicitly tells the assistant to stop/wait or pivots to a new question ('wait stop, never mind, what time is it?', 'stop', 'wait', 'hold on', 'sorry what did you say?').\n"
         "- NOISE: silence, breath, cough, speaker echo, or unintelligible sound.\n\n"
         "Example 1:\n"
         "INTENT: ADDITIVE\n"
         "HEARD: and also New Delhi\n"
         'TOOL: check_weather {"location": "New Delhi"}\n\n'
         "Example 2:\n"
+        "INTENT: REPLACE_TOOL\n"
+        "HEARD: oh wait I meant Kochi instead\n"
+        'TOOL: check_weather {"location": "Kochi"}\n\n'
+        "Example 3:\n"
         "INTENT: BACKCHANNEL\n"
         "HEARD: uh-huh"
     )
@@ -1542,6 +1548,7 @@ class StreamingGemma4VoiceEngine:
         *,
         active_assistant_text: str = "",
         last_tool_hint: str = "",
+        active_tools_hint: str = "",
         tools_hint: str = "",
         available_tools: Optional[Sequence[str]] = None,
         max_tokens: int = 44,
@@ -1588,6 +1595,8 @@ class StreamingGemma4VoiceEngine:
         ctx_parts: List[str] = []
         if active_assistant_text.strip():
             ctx_parts.append(f"[ASSISTANT_SPEAKING] {active_assistant_text.strip()[:220]}")
+        if active_tools_hint.strip():
+            ctx_parts.append(f"[RUNNING_TOOLS] {active_tools_hint.strip()[:160]}")
         if last_tool_hint.strip():
             ctx_parts.append(f"[LAST_TOOL] {last_tool_hint.strip()[:140]}")
         if tools_hint.strip():
@@ -1677,6 +1686,134 @@ class StreamingGemma4VoiceEngine:
             "duration_s": round(duration_s, 2),
             "audio_tokens": n_audio_tok,
             "rms_db": round(rms_db, 1),
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "raw_output": raw_out,
+        }
+
+    # ── v14.5 Mid-Sentence Anticipatory Read-Only Tool Pre-Fetch Probe ──
+
+    _PREFETCH_PROBE_PROMPT = (
+        "You are a fast anticipatory read-only tool pre-fetcher. Listen to the user's partial live speech (they may still be talking).\n"
+        "If the user has ALREADY clearly named a city, leader, fact, news topic, currency, or time query for one of the read-only tools below, "
+        "output ONLY 1-2 lines in the format:\n"
+        "TOOL: <tool_name> <json_args>\n"
+        "Otherwise (if the entity is incomplete, ambiguous, or no read-only tool applies), output ONLY:\n"
+        "NONE\n\n"
+        "Allowed read-only tools: check_weather(location), world_fact(query), web_search(query), get_time(timezone), "
+        "latest_news(topic), currency_rate(amount, from_currency, to_currency), convert_units(value, from_unit, to_unit), calculate(expression).\n"
+        "NEVER emit side-effect tools (timers, reminders, notes, bookings). Output ONLY `TOOL: ...` lines or `NONE`."
+    )
+
+    def init_prefetch_probe(self) -> float:
+        """Pre-prefill the detached mid-sentence read-only tool pre-fetch prompt into a scratch KV cache."""
+        t0 = time.monotonic()
+        if self._overlap_audio_encoder is None:
+            self._overlap_audio_encoder = StreamingGemma4AudioEncoder(
+                self.model, self.processor.feature_extractor
+            )
+        probe_cache = self._make_cache()
+        sys_text = f"<bos><|turn>system\n{self._PREFETCH_PROBE_PROMPT}<turn|>\n<|turn>user\n"
+        sys_ids = self.tokenizer.encode(sys_text, add_special_tokens=False) + [self.boa_id]
+        self.prefill_text_ids_fast(sys_ids, target_cache=probe_cache)
+        self._prefetch_probe_snap = clone_kv_caches(probe_cache)
+        self._prefetch_probe_cache = probe_cache
+        if self._overlap_close_ids is None:
+            self._overlap_close_ids = list(self._user_audio_close_ids)
+        return (time.monotonic() - t0) * 1000.0
+
+    def prefetch_tools_from_partial_audio(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        available_tools: Optional[Sequence[str]] = None,
+        max_tokens: int = 32,
+    ) -> Dict[str, Any]:
+        """Identify already-complete read-only tool calls from mid-sentence audio before the user stops talking."""
+        from agents.duplex_overlap import parse_prefetch_tool_output
+
+        t0 = time.monotonic()
+        if self._prefetch_probe_snap is None or self._prefetch_probe_cache is None:
+            self.init_prefetch_probe()
+        assert self._overlap_audio_encoder is not None
+        assert self._prefetch_probe_cache is not None
+        assert self._prefetch_probe_snap is not None
+        assert self._overlap_close_ids is not None
+
+        pcm = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
+        if pcm.size < int(1.0 * MIC_SR) or peak < 0.005:
+            return {"tool_calls": [], "latency_ms": round((time.monotonic() - t0) * 1000.0, 1), "raw_output": ""}
+
+        max_samples = int(8.0 * MIC_SR)
+        if pcm.size > max_samples:
+            pcm = pcm[-max_samples:]
+        pcm = np.clip(pcm * min(5.0, 0.35 / peak), -1.0, 1.0).astype(np.float32)
+
+        restore_kv_caches(self._prefetch_probe_cache, self._prefetch_probe_snap)
+        self._overlap_audio_encoder.reset()
+        with self._mlx_lock:
+            emb1 = self._overlap_audio_encoder.push_pcm(pcm, min_tokens=1)
+            emb2 = self._overlap_audio_encoder.flush()
+            parts = [e for e in (emb1, emb2) if e is not None and e.shape[1] > 0]
+            if not parts:
+                return {"tool_calls": [], "latency_ms": round((time.monotonic() - t0) * 1000.0, 1), "raw_output": ""}
+            audio_emb = mx.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+
+        self.prefill_audio_embeds_fast(audio_emb, target_cache=self._prefetch_probe_cache)
+        close_ids = self._overlap_close_ids
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1], target_cache=self._prefetch_probe_cache)
+        cur_logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+            target_cache=self._prefetch_probe_cache,
+        )
+
+        pieces: List[str] = []
+        in_thought = False
+        in_native_call = False
+        native_call_ids: List[int] = []
+        ban_ids = [self.soc_id] if getattr(self, "soc_id", None) is not None else []
+        for step_idx in range(max(6, int(max_tokens))):
+            with self._mlx_lock:
+                step_logits = cur_logits
+                if ban_ids:
+                    step_logits = step_logits.astype(mx.float32)
+                    for bid in ban_ids:
+                        step_logits = step_logits.at[:, :, bid].add(-1e9)
+                tok_id = self._sample_token(step_logits, 0.0, 1.0)
+            if tok_id in self.eos_ids:
+                break
+            if tok_id == self.soc_id:
+                in_thought = True
+            elif tok_id == self.eoc_id:
+                in_thought = False
+            elif self.sotc_id is not None and tok_id == self.sotc_id:
+                in_native_call = True
+                native_call_ids.clear()
+            elif in_native_call:
+                if self.eotc_id is not None and tok_id == self.eotc_id:
+                    in_native_call = False
+                    xml_tag = self._format_native_tool_call(native_call_ids)
+                    if xml_tag:
+                        pieces.append("\nTOOL: " + xml_tag)
+                    native_call_ids.clear()
+                else:
+                    native_call_ids.append(tok_id)
+            elif not in_thought:
+                pieces.append(self.tokenizer.decode([tok_id], skip_special_tokens=True))
+            if step_idx + 1 >= int(max_tokens):
+                break
+            cur_logits, _ = self._run_full_and_logits(
+                input_ids=mx.array([[tok_id]], dtype=mx.int32),
+                logits_to_keep=1,
+                target_cache=self._prefetch_probe_cache,
+            )
+
+        raw_out = "".join(pieces).strip()
+        calls = parse_prefetch_tool_output(raw_out, available_tools=available_tools)
+        return {
+            "tool_calls": calls,
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
             "raw_output": raw_out,
         }

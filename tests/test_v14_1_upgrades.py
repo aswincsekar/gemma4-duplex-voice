@@ -712,3 +712,210 @@ def test_ws_voice_dual_lane_additive_fork_and_hard_interrupt(monkeypatch) -> Non
                     break
             assert any(e["type"] == "overlap_action" and e["action"] == "HARD_INTERRUPT" for e in int_events)
             assert any("[INTERRUPTED_AT:" in p and "[UNSPOKEN_REMAINDER:" in p for p in captured_prefixes)
+
+
+def test_parse_overlap_replace_cancel_and_prefetch_safety() -> None:
+    """Verify v14.5 mid-flight REPLACE_TOOL / CANCEL_TOOL parsing and read-only prefetch safety."""
+    from agents.duplex_overlap import parse_overlap_fork_output, parse_prefetch_tool_output
+
+    r1 = parse_overlap_fork_output(
+        'INTENT: REPLACE_TOOL\nHEARD: oh wait I meant Kochi instead\nTOOL: check_weather {"location": "Kochi"}',
+        available_tools=["check_weather", "world_fact"],
+    )
+    assert r1.intent == "REPLACE_TOOL"
+    assert r1.action == "REPLACE_TOOL"
+    assert r1.tool_calls[0]["args"] == {"location": "Kochi"}
+
+    # Even if model labels ADDITIVE, "I meant Mumbai instead" upgrades to REPLACE_TOOL
+    r2 = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: actually I meant Mumbai instead\nTOOL: check_weather {"location": "Mumbai"}',
+        available_tools=["check_weather"],
+    )
+    assert r2.action == "REPLACE_TOOL"
+
+    c1 = parse_overlap_fork_output("INTENT: CANCEL_TOOL\nHEARD: cancel that lookup")
+    assert c1.action == "CANCEL_TOOL"
+    assert c1.tool_calls == []
+
+    # Floor-stop words ("wait stop, never mind...") must hard-interrupt even if model guesses CANCEL_TOOL
+    s1 = parse_overlap_fork_output("INTENT: CANCEL_TOOL\nHEARD: Wait stop never mind what time is it")
+    assert s1.intent == "INTERRUPT"
+    assert s1.action == "HARD_INTERRUPT"
+    assert s1.tool_calls == []
+
+    # Prefetch strictly allows read-only tools and blocks side-effect tools (timers/bookings)
+    pf = parse_prefetch_tool_output(
+        'TOOL: check_weather {"location": "Chennai"}\nTOOL: set_timer {"duration_seconds": 60}\nTOOL: book_load {"id": 1}',
+        available_tools=["check_weather", "set_timer", "book_load"],
+    )
+    assert len(pf) == 1
+    assert pf[0]["name"] == "check_weather"
+    assert pf[0]["args"] == {"location": "Chennai"}
+
+
+def test_ws_voice_streaming_prefill_backchannel_prefetch_and_steering(monkeypatch) -> None:
+    """End-to-end WS test for #1 streaming prefill, #2 prefetch, #3 assistant backchannel, #4 replace/cancel."""
+    import numpy as np
+    from fastapi.testclient import TestClient
+    import cloud.server as srv
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    stream_calls = {"pushed_samples": 0, "idle_drafts": 0, "aborted": 0, "prefetched": 0, "already_streamed": []}
+    overlap_mode = {"mode": "replace"}
+
+    with TestClient(srv.app) as client:
+        orig_create = srv.STATE.engine.create_session
+        orig_build = srv.STATE.build_session_tools
+
+        # Mock cached backchannel clip on TTS router
+        monkeypatch.setattr(
+            srv.STATE.tts,
+            "get_backchannel_clip",
+            lambda: ("Mm-hmm.", np.zeros(1200, dtype=np.float32).tobytes()),
+            raising=False,
+        )
+
+        def _create_full(system_prompt: str, session_id: str):
+            sess = orig_create(system_prompt=system_prompt, session_id=session_id)
+            orig_audio = sess.stream_audio_turn
+
+            def _push_streaming_audio(pcm_16k, prefix_text=""):
+                stream_calls["pushed_samples"] += int(pcm_16k.size)
+                return 4
+
+            def _speculative_idle_step(**kwargs):
+                stream_calls["idle_drafts"] += 1
+                return {"drafted_tokens": 6, "finished": False}
+
+            def _abort_streaming_audio():
+                stream_calls["aborted"] += 1
+
+            def _prefetch_tools(pcm_16k, available_tools=None):
+                stream_calls["prefetched"] += 1
+                return {"tool_calls": [{"action": "TOOL", "name": "check_weather", "args": {"location": "Chennai"}}], "latency_ms": 95.0}
+
+            def _probe_eot(pcm_16k):
+                return {"prob_complete": 0.15, "latency_ms": 20.0}
+
+            def _tracked_audio(pcm_16k, **kwargs):
+                stream_calls["already_streamed"].append(kwargs.pop("already_streamed_samples", 0))
+                return orig_audio(pcm_16k, **kwargs)
+
+            def _analyze_overlap(pcm_16k, **kwargs):
+                if overlap_mode["mode"] == "replace":
+                    return {
+                        "intent": "REPLACE_TOOL",
+                        "action": "REPLACE_TOOL",
+                        "heard_text": "oh wait I meant Kochi instead",
+                        "tool_calls": [{"action": "TOOL", "name": "check_weather", "args": {"location": "Kochi"}}],
+                        "duration_s": 1.2,
+                        "audio_tokens": 30,
+                        "rms_db": -24.0,
+                        "latency_ms": 110.0,
+                    }
+                return {
+                    "intent": "CANCEL_TOOL",
+                    "action": "CANCEL_TOOL",
+                    "heard_text": "cancel that lookup",
+                    "tool_calls": [],
+                    "duration_s": 0.9,
+                    "audio_tokens": 22,
+                    "rms_db": -25.0,
+                    "latency_ms": 95.0,
+                }
+
+            sess.push_streaming_audio = _push_streaming_audio  # type: ignore[attr-defined]
+            sess.speculative_idle_step = _speculative_idle_step  # type: ignore[attr-defined]
+            sess.abort_streaming_audio = _abort_streaming_audio  # type: ignore[attr-defined]
+            sess.prefetch_tools = _prefetch_tools  # type: ignore[attr-defined]
+            sess.probe_turn_completeness = _probe_eot  # type: ignore[attr-defined]
+            sess.stream_audio_turn = _tracked_audio  # type: ignore[method-assign]
+            sess.analyze_overlap = _analyze_overlap  # type: ignore[attr-defined]
+            return sess
+
+        warmed = []
+
+        def _fast_tools(*args, **kwargs):
+            mgr, info, fast_sec = orig_build(*args, **kwargs)
+
+            def _w(a, ev, cb=None):
+                warmed.append(a.get("location"))
+                return {"location": a.get("location", "Kochi"), "temperature": "29C"}
+
+            mgr.register_tool("check_weather", _w, description="Fast mock weather")
+            return mgr, info, fast_sec
+
+        monkeypatch.setattr(srv.STATE.engine, "create_session", _create_full)
+        monkeypatch.setattr(srv.STATE, "build_session_tools", _fast_tools)
+
+        with client.websocket_connect("/ws/voice") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            # Keep tts=True via config to verify assistant_backchannel emission, then turn tts=False for turn checks
+            ws.send_json({"type": "config", "tts": True, "show_heard": True})
+            assert ws.receive_json()["type"] == "config_ack"
+
+            # Stream two 160 ms audio chunks -> triggers #1 live incremental streaming prefill!
+            chunk = (np.ones(2560, dtype=np.float32) * 0.05).tobytes()
+            ws.send_bytes(chunk)
+            ws.send_bytes(chunk)
+
+            # Long mid-sentence pause_check (3500 ms speech) -> WAIT + #3 assistant_backchannel + #2 tool_prefetch + #1 idle draft!
+            ws.send_json({"type": "pause_check", "speech_ms": 3500, "silence_ms": 600, "in_turn_pauses": 0, "patience": "balanced"})
+            got_wait = False
+            got_bc = False
+            got_pf = False
+            for _ in range(8):
+                ev = ws.receive_json()
+                if ev["type"] == "eot_decision" and ev["action"] == "WAIT":
+                    got_wait = True
+                elif ev["type"] == "assistant_backchannel":
+                    got_bc = True
+                    assert ev["text"] == "Mm-hmm."
+                    assert len(ev["pcm_b64"]) > 10
+                elif ev["type"] == "tool_prefetch":
+                    got_pf = True
+                    assert ev["calls"][0]["name"] == "check_weather"
+                if got_wait and got_bc and got_pf:
+                    break
+            assert got_wait and got_bc and got_pf
+            assert stream_calls["pushed_samples"] >= 2560
+            assert stream_calls["idle_drafts"] >= 1
+
+            # Turn off TTS binary frames and commit audio_end -> passes already_streamed_samples > 0!
+            ws.send_json({"type": "config", "tts": False, "show_heard": True})
+            assert ws.receive_json()["type"] == "config_ack"
+            ws.send_json({"type": "audio_end"})
+            for _ in range(10):
+                ev = ws.receive_json()
+                if ev["type"] == "turn_done":
+                    break
+            assert any(n >= 2560 for n in stream_calls["already_streamed"])
+
+            # #4 Mid-flight REPLACE_TOOL ("oh wait I meant Kochi instead")
+            overlap_mode["mode"] = "replace"
+            ws.send_json({"type": "overlap_start", "full_text": "Hang on."})
+            ws.send_bytes(chunk)
+            ws.send_json({"type": "overlap_end", "full_text": "Hang on."})
+            rep_events = []
+            for _ in range(15):
+                ev = ws.receive_json()
+                rep_events.append(ev)
+                if ev["type"] == "turn_done" and ev.get("proactive"):
+                    break
+            assert any(e["type"] == "overlap_action" and e["action"] == "REPLACE_TOOL" for e in rep_events)
+            assert any(e["type"] == "tool_dispatch" and e.get("replaced") is True and e["calls"][0]["args"]["location"] == "Kochi" for e in rep_events)
+
+            # #4 Mid-flight CANCEL_TOOL ("cancel that lookup")
+            overlap_mode["mode"] = "cancel"
+            ws.send_json({"type": "overlap_start", "full_text": "Hang on."})
+            ws.send_bytes(chunk)
+            ws.send_json({"type": "overlap_end", "full_text": "Hang on."})
+            can_events = []
+            for _ in range(12):
+                ev = ws.receive_json()
+                can_events.append(ev)
+                if ev["type"] == "turn_done":
+                    break
+            assert any(e["type"] == "overlap_action" and e["action"] == "CANCEL_TOOL" for e in can_events)

@@ -770,6 +770,8 @@
       if (typeof m.rms_db === "number" && isFinite(m.rms_db)) parts.push(`${Math.round(m.rms_db)} dB`);
       if (typeof m.eot_prob === "number") parts.push(`EoT ${Math.round(m.eot_prob * 100)}%`);
       if (m.overlap_intent === "ADDITIVE") parts.push("Parallel Add");
+      else if (m.overlap_intent === "REPLACE_TOOL") parts.push("Steered Tool");
+      else if (m.overlap_intent === "CANCEL_TOOL") parts.push("Cancelled");
       if (typeof m.latency_ms === "number" && m.latency_ms > 0) parts.push(`${Math.round(m.latency_ms)} ms`);
       return parts.join(" · ");
     }
@@ -990,6 +992,33 @@
       osc.start(now);
       osc.stop(now + 0.30);
       addLog("sys", `Played test chime (${audioCtx.state}, ${audioCtx.sampleRate} Hz)`);
+    }
+
+    function playSoftBackchannelB64(b64) {
+      if (!b64) return;
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const aligned = bytes.byteLength - (bytes.byteLength % 4);
+        if (aligned < 4) return;
+        const pcm = new Float32Array(bytes.buffer, 0, aligned / 4);
+        const buf = audioCtx.createBuffer(1, pcm.length, 24000);
+        buf.copyToChannel(pcm, 0);
+        const src = audioCtx.createBufferSource();
+        const g = audioCtx.createGain();
+        g.gain.value = 1.0; // Already gently attenuated on server (0.42x)
+        src.buffer = buf;
+        src.connect(g);
+        g.connect(audioCtx.destination);
+        src.start(audioCtx.currentTime + 0.01);
+      } catch (_) {}
     }
 
     function playPcm24k(arrayBuffer, opts = {}) {
@@ -1417,6 +1446,20 @@
             } else {
               setVisualState("speaking", "Fetching addition...");
             }
+          } else if (m.action === "REPLACE_TOOL") {
+            stopAllPlayback(true);
+            ignoreIncomingAudio = false;
+            awaitingBargeAck = false;
+            telSpec.textContent = "Mid-flight Tool Switch";
+            addLog("sys", "Switched active tool target mid-flight…");
+            setVisualState("speaking", "Fetching updated request...");
+          } else if (m.action === "CANCEL_TOOL") {
+            stopAllPlayback(true);
+            ignoreIncomingAudio = false;
+            awaitingBargeAck = false;
+            telSpec.textContent = "Cancelled Task";
+            addLog("sys", `Cancelled in-flight task${m.cancelled_count ? " (" + m.cancelled_count + ")" : ""}`);
+            setVisualState("listening", "Cancelled — listening...");
           } else {
             // HARD_INTERRUPT: discard paused tail and let server stream the new answer
             stopAllPlayback(true);
@@ -1444,6 +1487,18 @@
           upsertHeardBubble(m, false);
         } else if (m.type === "user_heard") {
           upsertHeardBubble(m, true);
+        } else if (m.type === "assistant_backchannel") {
+          playSoftBackchannelB64(m.pcm_b64);
+          if (speaking) {
+            setVisualState("listening", `Listening (${(m.text || "mm-hmm").replace(/\.$/, "")})...`);
+          }
+        } else if (m.type === "tool_prefetch") {
+          const calls = Array.isArray(m.calls) ? m.calls : [];
+          if (calls.length) {
+            const desc = calls.map(c => `${c.name}(${JSON.stringify(c.args || {})})`).join(", ");
+            telSpec.textContent = `Prefetched ${calls[0].name}`;
+            addLog("sys", `Anticipatory pre-fetch → ${desc}`);
+          }
         } else if (m.type === "tool_dispatch") {
           const calls = Array.isArray(m.calls) && m.calls.length ? m.calls : (m.tools || []).map(n => ({ name: n, args: {} }));
           const desc = calls.map(c => {
@@ -1451,7 +1506,8 @@
             const argStr = c.args && Object.keys(c.args).length ? `(${JSON.stringify(c.args)})` : "";
             return `${label}${argStr}`;
           }).join(", ");
-          addLog("tool", `${m.forked ? "Parallel Fork → " : "Tool → "}${desc}`);
+          const prefix = m.replaced ? "Replaced Tool → " : (m.forked ? "Parallel Fork → " : "Tool → ");
+          addLog("tool", `${prefix}${desc}`);
         } else if (m.type === "tool_result") {
           addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 260)}`);
         } else if (m.type === "eot_decision") {

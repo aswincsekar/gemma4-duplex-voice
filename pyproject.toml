@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gemma4-duplex-voice"
-version = "14.4.0"
+version = "14.5.0"
 description = "Local-first full-duplex Gemma 4 E4B voice agent with Speculative Listening (0ms post-endpoint TTFT), Dual-Lane Parallel Tool Forking, Semantic Turn-Taking & Overlap Control, hardware AEC, async escalation, and a Continual Symbolic World Model"
 readme = "README.md"
 license = { file = "LICENSE" }

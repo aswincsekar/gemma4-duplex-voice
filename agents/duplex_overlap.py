@@ -38,8 +38,28 @@ import numpy as np
 from agents.background_worker import ToolAwareClauseParser, normalize_tool_args
 
 OverlapLabel = Literal["BACKCHANNEL", "INTERRUPT", "YIELD", "NOISE"]
-OverlapForkIntent = Literal["BACKCHANNEL", "ADDITIVE", "INTERRUPT", "NOISE"]
-OverlapForkAction = Literal["KEEP_TALKING", "KEEP_TALKING_AND_FORK", "HARD_INTERRUPT"]
+OverlapForkIntent = Literal["BACKCHANNEL", "ADDITIVE", "REPLACE_TOOL", "CANCEL_TOOL", "INTERRUPT", "NOISE"]
+OverlapForkAction = Literal[
+    "KEEP_TALKING",
+    "KEEP_TALKING_AND_FORK",
+    "REPLACE_TOOL",
+    "CANCEL_TOOL",
+    "HARD_INTERRUPT",
+]
+
+# Read-only, idempotent tools safe to pre-fetch speculatively mid-sentence before EoT
+SAFE_PREFETCH_TOOLS = frozenset(
+    {
+        "check_weather",
+        "world_fact",
+        "web_search",
+        "get_time",
+        "latest_news",
+        "currency_rate",
+        "convert_units",
+        "calculate",
+    }
+)
 ActionKind = Literal[
     "NONE",
     "DUCK",
@@ -546,6 +566,18 @@ _ADDITIVE_CUES_RE = re.compile(
     r"^\s*(?:and\s+also|also|and\s+what\s+about|what\s+about|how\s+about|oh\s+and|plus|too\b|maybe\s+in\b)",
     re.IGNORECASE,
 )
+_REPLACE_CUES_RE = re.compile(
+    r"\b(?:i\s+meant|instead\b|not\s+[a-z]+[\s,]+(?:check|try|make\s+it|use|do)|switch\s+(?:it|that)\s+to|change\s+(?:it|that)\s+to)\b",
+    re.IGNORECASE,
+)
+_CANCEL_TOOL_CUES_RE = re.compile(
+    r"\b(?:cancel\s+(?:that|it|the\s+(?:search|check|lookup|weather|request))|never\s*mind\s+(?:checking|searching|looking)|forget\s+(?:checking|searching|that\s+lookup)|don'?t\s+(?:check|search|bother))\b",
+    re.IGNORECASE,
+)
+_FLOOR_STOP_RE = re.compile(
+    r"\b(?:wait|stop|hold\s+on|pause|shut\s+up)\b",
+    re.IGNORECASE,
+)
 _HARD_STOP_CUES_RE = re.compile(
     r"\b(?:stop|hold\s+on|wait\s+a\s+sec|never\s*mind|forget\s+(?:that|it|about)|cancel|no\s+no|actually\s+no|shut\s+up|pause)\b",
     re.IGNORECASE,
@@ -610,12 +642,16 @@ def parse_overlap_fork_output(
         m_int = re.match(r"^INTENT\s*:\s*([A-Za-z_]+)", s, re.IGNORECASE)
         if m_int:
             val = m_int.group(1).strip().upper()
-            if val in ("BACKCHANNEL", "ADDITIVE", "INTERRUPT", "NOISE"):
+            if val in ("BACKCHANNEL", "ADDITIVE", "REPLACE_TOOL", "CANCEL_TOOL", "INTERRUPT", "NOISE"):
                 intent = val  # type: ignore[assignment]
             elif val in ("B", "CONTINUE"):
                 intent = "BACKCHANNEL"
             elif val in ("A", "FORK"):
                 intent = "ADDITIVE"
+            elif val in ("REPLACE", "UPDATE_TOOL", "STEER"):
+                intent = "REPLACE_TOOL"
+            elif val in ("CANCEL", "ABORT_TOOL"):
+                intent = "CANCEL_TOOL"
             elif val in ("N", "SILENCE"):
                 intent = "NOISE"
             else:
@@ -671,15 +707,28 @@ def parse_overlap_fork_output(
         tool_calls = [c for c in tool_calls if str(c.get("name", "")).lower() in avail_set]
 
     # Guardrails:
-    # 1. Explicit hard-stop cues ALWAYS override to INTERRUPT
-    if heard and _HARD_STOP_CUES_RE.search(heard):
+    # 1. Mid-flight tool replacement ("oh wait, I meant Kochi instead") -> REPLACE_TOOL when a replacement call is present
+    if intent == "REPLACE_TOOL" and tool_calls:
+        pass
+    elif tool_calls and heard and _REPLACE_CUES_RE.search(heard):
+        intent = "REPLACE_TOOL"
+    # 2. Explicit floor-stop words ("wait", "stop", "hold on") without a tool-cancel cue ALWAYS hard-interrupt
+    elif heard and _FLOOR_STOP_RE.search(heard) and not _CANCEL_TOOL_CUES_RE.search(heard):
         intent = "INTERRUPT"
         tool_calls = []
-    # 2. Pure noise / inaudible -> keep talking without interrupting
+    # 3. Explicit tool cancellation ("cancel that lookup" / "don't check that") -> CANCEL_TOOL
+    elif intent == "CANCEL_TOOL" or (heard and _CANCEL_TOOL_CUES_RE.search(heard) and not tool_calls):
+        intent = "CANCEL_TOOL"
+        tool_calls = []
+    # 4. Other hard-stop cues ("never mind", "forget it", "no no") override to INTERRUPT
+    elif heard and _HARD_STOP_CUES_RE.search(heard):
+        intent = "INTERRUPT"
+        tool_calls = []
+    # 4. Pure noise / inaudible -> keep talking without interrupting
     elif intent == "NOISE" or (not heard and not tool_calls) or heard.lower() in ("[inaudible]", "inaudible", "none"):
         intent = "NOISE"
         tool_calls = []
-    # 3. If model emitted a valid tool call on an additive phrase (e.g. "and also New Delhi"), ensure ADDITIVE
+    # 5. If model emitted a valid tool call on an additive phrase (e.g. "and also New Delhi"), ensure ADDITIVE
     elif tool_calls and intent != "INTERRUPT" and (intent == "ADDITIVE" or _ADDITIVE_CUES_RE.search(heard)):
         intent = "ADDITIVE"
 
@@ -687,6 +736,11 @@ def parse_overlap_fork_output(
         action: OverlapForkAction = "KEEP_TALKING"
     elif intent == "ADDITIVE":
         action = "KEEP_TALKING_AND_FORK"
+    elif intent == "REPLACE_TOOL" and tool_calls:
+        action = "REPLACE_TOOL"
+    elif intent == "CANCEL_TOOL":
+        action = "CANCEL_TOOL"
+        tool_calls = []
     else:
         action = "HARD_INTERRUPT"
         tool_calls = []
@@ -698,3 +752,59 @@ def parse_overlap_fork_output(
         tool_calls=tool_calls,
         raw_output=txt,
     )
+
+
+def parse_prefetch_tool_output(
+    raw_text: str,
+    *,
+    available_tools: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Parse zero-side-effect read-only tool calls from the mid-sentence anticipatory pre-fetch probe."""
+    txt = str(raw_text or "").strip()
+    if not txt or txt.upper() == "NONE":
+        return []
+    avail_set = {str(t).strip().lower() for t in (available_tools or []) if str(t).strip()}
+    allowed = (avail_set & SAFE_PREFETCH_TOOLS) if avail_set else set(SAFE_PREFETCH_TOOLS)
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(cname: str, args_obj: Any) -> None:
+        key_name = cname.strip().lower()
+        if not key_name or key_name not in allowed:
+            return
+        norm = normalize_tool_args(cname.strip(), args_obj)
+        sig = f"{key_name}:{json.dumps(norm, sort_keys=True)}"
+        if sig in seen:
+            return
+        seen.add(sig)
+        out.append({"action": "TOOL", "name": cname.strip(), "args": norm})
+
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s or s.upper() == "NONE":
+            continue
+        m_tool = re.match(r"^TOOL\s*:\s*(.*)$", s, re.IGNORECASE)
+        body = m_tool.group(1).strip() if m_tool else s
+        if not body or body.lower() in ("none", "null", "n/a"):
+            continue
+        p = ToolAwareClauseParser()
+        _, c1 = p.feed(body)
+        _, c2 = p.flush()
+        tagged = list(c1) + list(c2)
+        if tagged:
+            for c in tagged:
+                _add(str(c.get("name") or ""), c.get("args") or {})
+            continue
+        m_call = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*)?(\{.*\})(?:\s*\))?\s*$", body)
+        if m_call:
+            cname = m_call.group(1).strip()
+            raw_j = m_call.group(2).strip()
+            try:
+                args_obj: Any = json.loads(raw_j)
+            except Exception:
+                try:
+                    args_obj = json.loads(raw_j.replace("'", '"'))
+                except Exception:
+                    args_obj = raw_j
+            _add(cname, args_obj)
+    return out

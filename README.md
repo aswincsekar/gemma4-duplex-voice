@@ -26,6 +26,8 @@ Rather than quoting a single synthetic number, here is the full mouth-to-ear lat
 > ```bash
 > python benchmarks/bench_speculative_listening.py
 > python benchmarks/bench_overlap_probe.py
+> python benchmarks/bench_full_duplex_suite.py          # Offline deterministic (TOR, Steering, Prefetch Safety)
+> python benchmarks/bench_full_duplex_suite.py --live   # Live spoken-audio end-to-end against /ws/voice
 > ```
 
 ---
@@ -36,10 +38,12 @@ Rather than quoting a single synthetic number, here is the full mouth-to-ear lat
 - **Speculative Listening (`v14` — inspired by [arXiv:2611.06982](https://arxiv.org/abs/2611.06982)):** Zero extra weights or training. During the idle silence window before endpointing fires, Gemma 4 E4B incrementally pre-decodes on the main MLX stream under the silence hypothesis (normal & `>= 0.70s` barge-in turns):
   - **Normal & `>= 0.70s` barge-in turns:** `87.8 ms` → **`0–1 ms`** post-endpoint TTFT and **`2.2×–6.5×`** faster post-endpoint decode with **100% bit-exact replies**.
   - **Mid-sentence pause & resume:** **`0.10–0.31 ms`** lossless KV + Conformer rollback if you keep talking, then lossless single-pass multi-token verification with a cross-chunk N-gram & runner-up **Hypothesis Pool** (**`1.57×–1.85×`** faster, `#MAT = 2.33×–5.25×`).
-- **Dual-Lane Full-Duplex Overlap, Parallel Tool Forking & Local MLX Web UI (`v14.4`):** Run `voice-agent serve --port 8080` on Apple Silicon MLX (or CUDA) for a hands-free browser voice UI featuring:
-  - **Parallel Background Tool Forking:** Say *"and also New Delhi"* right in the middle of a Chennai weather reply — a zero-weight detached Gemma 4 probe classifies `BACKCHANNEL` vs. `ADDITIVE` vs. `INTERRUPT`, non-destructively pauses & resumes the exact remaining WebAudio PCM tail of Chennai, forks `check_weather("New Delhi")` in parallel, and bridges seamlessly right after Chennai finishes.
-  - **Model-Driven Semantic Turn-Taking (`COMPLETE` vs `WAIT`) & Exact Playback Cursor:** Zero-weight frozen-KV EoT probe lets you pause mid-sentence to think without being cut off early, while hard interrupts ground the model with exact `[INTERRUPTED_AT]` and `[UNSPOKEN_REMAINDER]` spans.
-  - **Live "What Gemma 4 Heard" Probe:** Detached zero-weight transcription bubbles displaying verbatim text, audio-encoder token count, RMS dB, and EoT confidence.
+- **Dual-Lane Full-Duplex Overlap, Mid-Flight Steering, Anticipatory Pre-Fetch & Live Streaming Web UI (`v14.5`):** Run `voice-agent serve --port 8080` on Apple Silicon MLX (or CUDA) for a hands-free browser voice UI featuring:
+  - **Live 160 ms Streaming Prefill & Speculative Listening over `/ws/voice`:** Streams audio chunks into Gemma 4's Conformer + `L0..23` while you talk and speculatively pre-decodes during `WAIT` pauses (**46.9 ms** live post-endpoint WS TTFT on Apple Silicon MLX).
+  - **Parallel Tool Forking & Mid-Flight Steering (`ADDITIVE` / `REPLACE_TOOL` / `CANCEL_TOOL`):** Say *"and also New Delhi"* to fork a second lookup while finishing Chennai, *"oh wait, I meant Kochi instead"* to cancel and replace an in-flight lookup cleanly, or *"cancel that lookup"* to abort without stopping the conversation — all via a zero-weight detached Gemma 4 probe with non-destructive micro-ducking and exact WebAudio PCM tail pause/resume.
+  - **Mid-Sentence Anticipatory Read-Only Pre-Fetching & Zero-Filler Hold Suppression:** Warms read-only tool caches (`check_weather`, `world_fact`, `web_search`, `get_time`, etc. — strictly blocking side-effect tools) while you're still speaking and skips `"Hang on."` filler whenever a tool resolves within `110 ms`.
+  - **Assistant Active-Listening Backchannels:** Pre-synthesized soft Maya2 cues (`"Mm-hmm."`, `"Right."`, `"Got it."` at `0.42×` gain, `0 ms` runtime latency, zero KV mutation) play gently during `>= 3.2 s` mid-thought pauses without interrupting mic capture.
+  - **Model-Driven Semantic Turn-Taking (`COMPLETE` vs `WAIT`) & Verbatim Heard Probe:** Zero-weight frozen-KV EoT probe lets you pause mid-sentence to think without being cut off (`0.00%` TOR), while `Show Heard` bubbles display verbatim transcription, audio-encoder token count, RMS dB, and EoT confidence.
 - **Semantic Full-Duplex Overlap & Floor Control (`v13`):** Zero-weight frozen-KV audio probe on Gemma 4 E4B (~100 ms, ~14 MB KV, 16/16 synthetic separation) handles all three natural call overlaps on bare laptop speakers via Apple `VoiceProcessingIO` hardware AEC:
   1. **Talking Over Each Other (Both Sides Yield):** Fast simultaneous-start pause, remembers unspoken plan, resumes cleanly on `"You go first"` / `"Go ahead"`, and tie-breaks consecutive collisions.
   2. **`"Mm"` (Keeps Talking After Hearing It):** Subtle micro-duck (`0.58x`) + semantic backchannel recognition (`"Mm"`, `"Uh-huh"`, `"Yeah"`, `"Okay"`, `"हाँ"`, `"ஆமா"`) restores `1.0x` with zero pause.
