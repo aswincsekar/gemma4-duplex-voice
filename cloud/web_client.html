@@ -712,10 +712,20 @@
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
     let inTurnPauses = 0, pauseCheckInFlight = false, nextCheckMs = 520;
     let preRoll = []; // ~180 ms pre-roll so first syllable is never clipped
-    let bargeFrames = 0, playbackStartedAt = 0, playbackEndedAt = 0, audioChunksPlayed = 0;
+    let bargePreRoll = []; // ~200 ms pre-roll captured during playback so barge-in never clips first words
+    let bargeVoiceMs = 0, playbackStartedAt = 0, playbackEndedAt = 0, audioChunksPlayed = 0;
+    let userVoiceRms = 0.055; // Adaptive EMA of user's speaking RMS during normal turns
+    let playbackEchoFloor = 0.008; // Adaptive EMA of Chrome AEC residual speaker echo during playback
     let isAssistantPlaying = false;
+    let ignoreIncomingAudio = false;
+    let awaitingBargeAck = false;
     let speakVizTimer = null;
     const heardBubbles = new Map(); // turn_id -> { metaEl, textEl }
+
+    function currentBargeThresh() {
+      // Adapts smoothly to both soft speakers (-26 dB ≈ 0.050 RMS) and higher speaker bleed
+      return Math.max(0.024, playbackEchoFloor * 2.2, Math.min(0.036, userVoiceRms * 0.55));
+    }
 
     function patienceDefaults() {
       const p = selPatience ? selPatience.value : "balanced";
@@ -843,7 +853,7 @@
       playQueueTime = 0;
       isAssistantPlaying = false;
       playbackEndedAt = performance.now();
-      bargeFrames = 0;
+      bargeVoiceMs = 0;
     }
 
     async function playTestChime() {
@@ -890,7 +900,8 @@
       activeSources.add(item);
       if (!isAssistantPlaying) {
         playbackStartedAt = performance.now();
-        bargeFrames = 0;
+        bargeVoiceMs = 0;
+        bargePreRoll = [];
       }
       isAssistantPlaying = true;
       audioChunksPlayed += 1;
@@ -902,9 +913,10 @@
         if (activeSources.size === 0) {
           isAssistantPlaying = false;
           playbackEndedAt = performance.now();
-          bargeFrames = 0;
+          bargeVoiceMs = 0;
+          bargePreRoll = [];
           telAudio.textContent = `${Math.round(audioCtx.sampleRate / 1000)} kHz Live`;
-          if (ws && ws.readyState === 1) setVisualState("listening", "Listening hands-free...");
+          if (ws && ws.readyState === 1 && !speaking) setVisualState("listening", "Listening hands-free...");
         }
       };
       src.start(playQueueTime);
@@ -931,39 +943,64 @@
       const scale = 1.0 + Math.min(0.24, rms * 2.0);
       orbEl.style.transform = `scale(${scale.toFixed(3)})`;
 
-      // Require sustained voice (~140 ms / 6 frames) + 320 ms AEC settle grace during playback
-      // so speaker onset echo never self-triggers barge-in!
+      const frameMs = (inp.length / sampleRate) * 1000.0;
+      const bargeThresh = currentBargeThresh();
+
+      // Adaptive full-duplex barge-in during assistant playback:
+      // - 180 ms AEC onset grace (prevents speaker startup click from self-triggering)
+      // - ~85 ms sustained voice above adaptive threshold (works cleanly for -26 dB voices under Chrome AEC)
+      // - Captures rolling ~200 ms bargePreRoll so the user's opening words are never clipped!
       if (isAssistantPlaying) {
         const elapsedMs = performance.now() - playbackStartedAt;
-        if (elapsedMs > 320 && rms > 0.055) {
-          bargeFrames++;
-          if (bargeFrames >= 6) {
+        const pcm16 = downsampleTo16k(inp, sampleRate);
+        bargePreRoll.push(pcm16);
+        if (bargePreRoll.length > 10) bargePreRoll.shift();
+
+        if (elapsedMs <= 180) {
+          // Track speaker onset echo floor while AEC settles
+          playbackEchoFloor = Math.min(0.032, Math.max(0.003, playbackEchoFloor * 0.88 + rms * 0.12));
+          bargeVoiceMs = 0;
+          return;
+        }
+
+        if (rms > bargeThresh) {
+          bargeVoiceMs += frameMs;
+          if (bargeVoiceMs >= 85) {
             stopAllPlayback();
+            ignoreIncomingAudio = true;
+            awaitingBargeAck = true;
             ws.send(JSON.stringify({ type: "barge_in" }));
             addLog("sys", "Interrupted playback (barge-in)");
             speaking = true;
-            speechFrames = 1;
+            speechFrames = Math.max(1, bargePreRoll.length);
             silenceFrames = 0;
-            const pcm16 = downsampleTo16k(inp, sampleRate);
-            ws.send(pcm16.buffer);
+            inTurnPauses = 0;
+            pauseCheckInFlight = false;
+            nextCheckMs = patienceDefaults().firstCheckMs;
+            for (const pr of bargePreRoll) ws.send(pr.buffer);
+            bargePreRoll = [];
+            preRoll = [];
+            setVisualState("listening", "Interrupted — hearing you...");
           }
         } else {
-          bargeFrames = Math.max(0, bargeFrames - 1);
+          // Gently adapt echo floor on quiet frames during playback and soften decay across consonants
+          playbackEchoFloor = Math.min(0.032, Math.max(0.003, playbackEchoFloor * 0.94 + rms * 0.06));
+          bargeVoiceMs = Math.max(0, bargeVoiceMs - frameMs * 0.55);
         }
         return;
       }
 
-      // Brief 260 ms post-playback echo tail cooldown so speaker reverb never triggers an [inaudible] turn
-      if (!speaking && playbackEndedAt > 0 && (performance.now() - playbackEndedAt) < 260) {
-        return;
-      }
-
-      const frameMs = (inp.length / sampleRate) * 1000.0;
-      // Dual-threshold hysteresis: higher onset (0.023), gentler sustain (0.010) so room hum doesn't
+      // Smart 200 ms post-playback echo-tail gate: ignores quiet reverb tail without blocking real speech
+      const inTailCooldown = !speaking && playbackEndedAt > 0 && (performance.now() - playbackEndedAt) < 200;
+      const onsetThresh = inTailCooldown ? Math.max(0.026, bargeThresh) : 0.022;
+      // Dual-threshold hysteresis: higher onset, gentler sustain (0.010) so room hum doesn't
       // fire [inaudible] turns while soft word endings still sustain cleanly!
-      const isVoice = speaking ? (rms > 0.010) : (rms > 0.023);
+      const isVoice = speaking ? (rms > 0.010) : (rms > onsetThresh);
 
       if (isVoice) {
+        if (rms > 0.024) {
+          userVoiceRms = Math.min(0.14, Math.max(0.028, userVoiceRms * 0.95 + rms * 0.05));
+        }
         if (!speaking) {
           speaking = true;
           speechFrames = 0;
@@ -1116,10 +1153,14 @@
 
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {
-          playPcm24k(ev.data);
+          if (!ignoreIncomingAudio) playPcm24k(ev.data);
           return;
         }
         const m = JSON.parse(ev.data);
+        if (m.type === "barge_in_ack") {
+          awaitingBargeAck = false;
+          return;
+        }
         if (m.type === "ready") {
           const be = m.engine_backend || "unknown";
           const beLabel = be === "mlx" ? "Apple Silicon MLX" : (be === "cuda" ? "CUDA GPU" : "Mock Mode");
@@ -1163,6 +1204,9 @@
             }
           }
         } else if (m.type === "assistant_clause") {
+          // Drop stale in-flight clauses from an interrupted turn until server acknowledges barge-in
+          if (awaitingBargeAck) return;
+          ignoreIncomingAudio = false;
           addLog("asst", m.text);
         } else if (m.type === "turn_done") {
           if (typeof m.ttft_ms === "number") telTtft.textContent = `${m.ttft_ms.toFixed(0)} ms`;
@@ -1185,6 +1229,10 @@
       ws.onclose = () => {
         ws = null;
         stopAllPlayback();
+        ignoreIncomingAudio = false;
+        awaitingBargeAck = false;
+        bargePreRoll = [];
+        resetTurnCapture();
         setPill(statusEl, "Disconnected", "");
         btnConn.textContent = "Connect & Start Mic";
         btnConn.className = "";
@@ -1219,6 +1267,8 @@
       await ensureAudioContext();
       const t = (text || "").trim();
       if (!t) return;
+      awaitingBargeAck = false;
+      ignoreIncomingAudio = false;
       if (!ws || ws.readyState !== 1) {
         await start();
         const waitOpen = () => {
@@ -1240,11 +1290,18 @@
     btnTestAudio.onclick = playTestChime;
     btnBarge.onclick = () => {
       stopAllPlayback();
+      ignoreIncomingAudio = true;
+      awaitingBargeAck = true;
+      bargePreRoll = [];
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "barge_in" }));
       setVisualState("listening", "Stopped — listening...");
     };
     btnReset.onclick = () => {
       stopAllPlayback();
+      ignoreIncomingAudio = false;
+      awaitingBargeAck = false;
+      bargePreRoll = [];
+      resetTurnCapture();
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "reset" }));
     };
     selLang.onchange = chkTts.onchange = () => {

@@ -712,6 +712,8 @@ async def ws_voice(ws: WebSocket) -> None:
     pcm_chunks: List[np.ndarray] = []
 
     async def _speak_and_send(text_clause: str, stats_meta: Dict[str, Any]) -> None:
+        if cancel_ev.is_set():
+            return
         await ws.send_json(
             {
                 "type": "assistant_clause",
@@ -943,6 +945,7 @@ async def ws_voice(ws: WebSocket) -> None:
                 break
 
     turn_run_lock = asyncio.Lock()
+    last_audio_chunk_at = 0.0
 
     async def _proactive_result_pump() -> None:
         """Listen for async tool completions and stream natural briefings back over WebSocket."""
@@ -962,6 +965,12 @@ async def ws_voice(ws: WebSocket) -> None:
                     lines.append(f"[TOOL_RESULT id={n_id} source={n_name}] {json.dumps(p_obj, ensure_ascii=False)}")
                 directive = vt.build_proactive_style_cue(forced_lang=session_lang)
                 res_msg = "\n".join(lines) + ("\n" + directive if directive else "")
+
+                # If the user just barged in and is actively speaking right now, wait briefly
+                # so the proactive briefing doesn't talk over their live utterance.
+                wait_deadline = time.monotonic() + 4.0
+                while pcm_chunks and (time.monotonic() - last_audio_chunk_at) < 0.55 and time.monotonic() < wait_deadline:
+                    await asyncio.sleep(0.05)
 
                 async with turn_run_lock:
                     cancel_ev.clear()
@@ -1075,12 +1084,14 @@ async def ws_voice(ws: WebSocket) -> None:
                 if arr.size > 0:
                     pcm_chunks.append(arr)
                     audio_chunk_seq += 1
+                    last_audio_chunk_at = time.monotonic()
             elif msg.get("text") is not None:
                 data = json.loads(msg["text"])
                 mtype = str(data.get("type", "")).lower()
                 if mtype == "barge_in":
                     cancel_ev.set()
                     pcm_chunks.clear()
+                    print(f"  [VoiceWS] Barge-in received (session={session_id})", flush=True)
                     await ws.send_json({"type": "barge_in_ack"})
                 elif mtype == "pause_check":
                     # Model-driven semantic turn-taking: ask Gemma 4 E4B whether the user
