@@ -49,7 +49,7 @@ Rather than quoting a single synthetic number, here is the full mouth-to-ear lat
   2. **`"Mm"` (Keeps Talking After Hearing It):** Subtle micro-duck (`0.58x`) + semantic backchannel recognition (`"Mm"`, `"Uh-huh"`, `"Yeah"`, `"Okay"`, `"हाँ"`, `"ஆமா"`) restores `1.0x` with zero pause.
   3. **`"Wait"` (Pause First, Then Answer):** Non-destructive CoreAudio 16 ms cosine `pause()`/`resume()`, exact `[INTERRUPTED_AT]` + `[UNSPOKEN_REMAINDER]` grounding, and a post-interrupt grace window.
 - **Multilingual Out of the Box:** Switch seamlessly between **English, Hindi, Tamil** (and 9 more Indic languages with Maya2-Native 8-bit MLX, or install `.[kokoro]` and pass `--tts kokoro` for lower RAM ~3.9 GB in English + Hindi).
-- **Declarative YAML Tooling + Hybrid Async Escalation (`v11`) + Continual Symbolic World Model (`v12`):** Swap entire agent personas & REST APIs in 15 lines of YAML; escalate hard queries asynchronously to `gemini-3.5-flash-lite` or a human webhook; compile escalations into `<1 ms` deterministic pre-tool rules (`artifacts/world_models/<profile>.json`).
+- **Declarative YAML Tooling + Hybrid Async Escalation (`v11`) + Multi-Tenant Session-Scoped SWM (`v14.6`):** Swap entire agent personas & REST APIs in 15 lines of YAML; escalate hard queries asynchronously to `gemini-3.5-flash-lite` or a human webhook; isolate per-user learned aliases (`"Remember my home city is Chennai"` → `home → Chennai`), cross-turn deictic slot carryover (`"there"` → active city/state), and `<1 ms` deterministic pre-tool rules via `?session_id=` / `X-Session-Id` across both local Apple Silicon MLX and multi-tenant Cloud Run (`/ws/voice`, `/v1/realtime`, `/v1/world-model*`).
 
 ---
 
