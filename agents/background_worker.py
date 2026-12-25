@@ -1417,9 +1417,27 @@ _TAG_RE = re.compile(
     r"<\s*(?P<tag>TOOL|DISPATCH|UPDATE_TASK|CANCEL_TASK|WAIT|CONTINUE|STOP)(?P<attrs>[^>]*?)/?\s*>(?:\s*</(?:TOOL|DISPATCH|UPDATE_TASK|CANCEL_TASK)>)?"
     r"|"
     r"\[\s*(?P<tag2>TOOL|DISPATCH|UPDATE_TASK|CANCEL_TASK|WAIT|CONTINUE|STOP)(?P<attrs2>[^\]]*?)/?\s*\]"
+    r"|"
+    r"(?:<\|tool_call>)?\s*call\s*:\s*(?:default_api:)?(?P<native_name>[a-zA-Z_][a-zA-Z0-9_.-]*)\s*(?P<native_args>\{[^{}]*\})\s*(?:<tool_call\|>)?"
     r")",
     re.IGNORECASE,
 )
+_NATIVE_TOOL_NAME_ALIASES: Dict[str, str] = {
+    "websearch": "web_search",
+    "worldfact": "world_fact",
+    "checkweather": "check_weather",
+    "latestnews": "latest_news",
+    "gettime": "get_time",
+    "setreminder": "set_reminder",
+    "settimer": "set_timer",
+    "deepresearch": "deep_research",
+    "wikisummary": "wiki_summary",
+    "currencyrate": "currency_rate",
+    "escalatehuman": "escalate_human",
+    "findloads": "find_loads",
+    "bookload": "book_load",
+}
+_NATIVE_CALL_PREFIX_RE = re.compile(r"(?:<\|tool_call>|\bcall\s*:|\bcall\s*$)", re.IGNORECASE)
 _THOUGHT_RE = re.compile(
     r"(?:<\|channel>?thought[\s\S]*?<channel\|>|<think>[\s\S]*?</think>)",
     re.IGNORECASE,
@@ -1565,6 +1583,11 @@ class ToolAwareClauseParser:
             cleaned = re.sub(r",\s*([}\]])", r"\1", c)
             if cleaned not in candidates:
                 candidates.append(cleaned)
+        # Also handle unquoted JSON keys from Gemma 4 native calls e.g. {query:"Maharashtra"}
+        for c in list(candidates):
+            quoted_k = re.sub(r'([{\[,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:', r'\1"\2":', c)
+            if quoted_k not in candidates:
+                candidates.append(quoted_k)
         for cand in candidates:
             try:
                 parsed = json.loads(cand)
@@ -1574,6 +1597,11 @@ class ToolAwareClauseParser:
         # Fallback: Python dict literal (handles single-quoted JSON)
         import ast
 
+        # Also handle unquoted JSON keys from Gemma 4 native calls e.g. {query:"Maharashtra"}
+        for c in list(candidates):
+            quoted_k = re.sub(r'([{\[,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:', r'\1"\2":', c)
+            if quoted_k not in candidates:
+                candidates.append(quoted_k)
         for cand in candidates:
             try:
                 parsed = ast.literal_eval(cand)
@@ -1584,6 +1612,15 @@ class ToolAwareClauseParser:
 
     @staticmethod
     def _parse_tag(match: re.Match) -> Dict[str, Any]:
+        native_name = match.group("native_name")
+        if native_name:
+            tname_clean = str(native_name).strip()
+            tname_norm = _NATIVE_TOOL_NAME_ALIASES.get(tname_clean.lower(), tname_clean)
+            raw_native = str(match.group("native_args") or "").strip()
+            parsed_native = ToolAwareClauseParser._parse_lenient_json(raw_native) if raw_native else {}
+            parsed_native = normalize_tool_args(tname_norm, parsed_native)
+            return {"action": "TOOL", "name": tname_norm, "args": parsed_native}
+
         tag = (match.group("tag") or match.group("tag2") or "").upper()
         attrs = (match.group("attrs") if match.group("tag") else match.group("attrs2")) or ""
         if tag in ("WAIT", "CONTINUE", "STOP", "CANCEL_TASK"):
@@ -1662,8 +1699,11 @@ class ToolAwareClauseParser:
             commands.append(self._parse_tag(m))
             self._buf = self._buf[m.end() :]
 
-        # 2. Hold back any incomplete '<' or '[' tag prefix so partial tool tags never leak to TTS
+        # 2. Hold back any incomplete '<', '[', or Gemma 4 native `call:` prefix so partial tool calls NEVER leak to TTS
         open_indices = [i for i in (self._buf.find("<"), self._buf.find("[")) if i != -1]
+        m_nat = _NATIVE_CALL_PREFIX_RE.search(self._buf)
+        if m_nat is not None:
+            open_indices.append(m_nat.start())
         lt_idx = min(open_indices) if open_indices else -1
         safe_prefix = self._buf[:lt_idx] if lt_idx != -1 else self._buf
         remainder = self._buf[lt_idx:] if lt_idx != -1 else ""

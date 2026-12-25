@@ -413,3 +413,35 @@ def test_ws_voice_emits_user_audio_meta_and_user_heard(monkeypatch) -> None:
             assert "user_heard" in seen
             assert seen["user_heard"]["text"] == "Who is the current Chief Minister of Maharashtra?"
             assert seen["user_heard"]["turn_id"] == seen["user_audio_meta"]["turn_id"]
+
+
+def test_parser_intercepts_gemma4_native_call_syntax_without_leaking_to_tts() -> None:
+    from agents.background_worker import ToolAwareClauseParser
+
+    # Simulate token-by-token streaming of Gemma 4 native call syntax (with colon inside!)
+    p = ToolAwareClauseParser()
+    tokens = ["call:", "websearch", '{"query":', ' "current Chief Minister of Maharashtra"}', " One sec."]
+    all_clauses = []
+    all_cmds = []
+    for tok in tokens:
+        cl, cm = p.feed(tok)
+        all_clauses.extend(cl)
+        all_cmds.extend(cm)
+    cl_f, cm_f = p.flush()
+    all_clauses.extend(cl_f)
+    all_cmds.extend(cm_f)
+
+    assert len(all_cmds) == 1
+    assert all_cmds[0]["name"] == "web_search"
+    assert all_cmds[0]["args"]["query"] == "current Chief Minister of Maharashtra"
+    # Spoken text MUST NOT contain "call:" or JSON braces!
+    spoken = " ".join(all_clauses)
+    assert "call:" not in spoken.lower()
+    assert "websearch" not in spoken.lower()
+    assert "One sec." in spoken
+
+    # Plain English word "call" must still stream normally
+    p2 = ToolAwareClauseParser()
+    c2, m2 = p2.feed("I can call you back tomorrow. ")
+    assert m2 == []
+    assert c2 == ["I can call you back tomorrow."]

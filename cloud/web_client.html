@@ -712,7 +712,7 @@
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
     let inTurnPauses = 0, pauseCheckInFlight = false, nextCheckMs = 520;
     let preRoll = []; // ~180 ms pre-roll so first syllable is never clipped
-    let bargeFrames = 0, playbackStartedAt = 0, audioChunksPlayed = 0;
+    let bargeFrames = 0, playbackStartedAt = 0, playbackEndedAt = 0, audioChunksPlayed = 0;
     let isAssistantPlaying = false;
     let speakVizTimer = null;
     const heardBubbles = new Map(); // turn_id -> { metaEl, textEl }
@@ -842,6 +842,7 @@
       }
       playQueueTime = 0;
       isAssistantPlaying = false;
+      playbackEndedAt = performance.now();
       bargeFrames = 0;
     }
 
@@ -900,6 +901,7 @@
         try { src.disconnect(); gain.disconnect(); } catch (_) {}
         if (activeSources.size === 0) {
           isAssistantPlaying = false;
+          playbackEndedAt = performance.now();
           bargeFrames = 0;
           telAudio.textContent = `${Math.round(audioCtx.sampleRate / 1000)} kHz Live`;
           if (ws && ws.readyState === 1) setVisualState("listening", "Listening hands-free...");
@@ -951,10 +953,15 @@
         return;
       }
 
+      // Brief 260 ms post-playback echo tail cooldown so speaker reverb never triggers an [inaudible] turn
+      if (!speaking && playbackEndedAt > 0 && (performance.now() - playbackEndedAt) < 260) {
+        return;
+      }
+
       const frameMs = (inp.length / sampleRate) * 1000.0;
-      // Dual-threshold hysteresis: higher onset (0.018), gentler sustain (0.009) so soft endings
-      // never prematurely start the silence timer while you are still talking!
-      const isVoice = speaking ? (rms > 0.0095) : (rms > 0.018);
+      // Dual-threshold hysteresis: higher onset (0.023), gentler sustain (0.010) so room hum doesn't
+      // fire [inaudible] turns while soft word endings still sustain cleanly!
+      const isVoice = speaking ? (rms > 0.010) : (rms > 0.023);
 
       if (isVoice) {
         if (!speaking) {

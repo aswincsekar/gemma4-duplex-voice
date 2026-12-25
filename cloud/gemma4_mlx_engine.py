@@ -229,10 +229,15 @@ class Gemma4MlxVoiceEngine:
             mid = self.model_id or os.environ.get("MLX_MODEL_ID") or DEFAULT_GEMMA4_E4B_MODEL
             repo_root = Path(__file__).resolve().parents[1]
             req_adapter = self.adapter_path or os.environ.get("ADAPTER_PATH")
+            # Prefer local artifacts/gemma4_v10_dialogue_lora (repo root or parent workspace), else HF root
+            local_cand = repo_root / "artifacts" / "gemma4_v10_dialogue_lora"
+            if not (local_cand / "adapters.safetensors").exists():
+                parent_cand = repo_root.parent.parent / "artifacts" / "gemma4_v10_dialogue_lora"
+                if (parent_cand / "adapters.safetensors").exists():
+                    local_cand = parent_cand
             resolved_adapter = resolve_lora_adapter(
                 req_adapter,
-                default_local=str(repo_root / "artifacts" / "gemma4_v10_dialogue_lora"),
-                subdir="mlx",
+                default_local=str(local_cand),
             )
             if stage_cb is not None:
                 stage_cb(f"loading_gemma4_mlx:{mid}")

@@ -900,6 +900,15 @@ class StreamingGemma4VoiceEngine:
         self.nl_id = int(self.tokenizer.encode("\n", add_special_tokens=False)[-1])  # 107
         self.soc_id = int(self.tokenizer.convert_tokens_to_ids("<|channel>"))  # 100
         self.eoc_id = int(self.tokenizer.convert_tokens_to_ids("<channel|>"))  # 101
+        self.sotc_id = int(self.tokenizer.convert_tokens_to_ids("<|tool_call>") or -1)  # 48
+        self.eotc_id = int(self.tokenizer.convert_tokens_to_ids("<tool_call|>") or -1)  # 49
+        self.quote_id = int(self.tokenizer.convert_tokens_to_ids('<|"|>') or -1)  # 52
+        if self.sotc_id == self.tokenizer.unk_token_id:
+            self.sotc_id = -1
+        if self.eotc_id == self.tokenizer.unk_token_id:
+            self.eotc_id = -1
+        if self.quote_id == self.tokenizer.unk_token_id:
+            self.quote_id = -1
 
         eos_cfg = getattr(self.model.config, "eos_token_id", None) or getattr(self.tokenizer, "eos_token_id", 1)
         self.eos_ids = set(eos_cfg if isinstance(eos_cfg, list) else [int(eos_cfg)])
@@ -921,6 +930,8 @@ class StreamingGemma4VoiceEngine:
                 for tid in self.tokenizer.encode(s_ban, add_special_tokens=False):
                     if tid not in special_keep:
                         tool_ban.append(int(tid))
+        if self.sotc_id >= 0:
+            tool_ban.append(int(self.sotc_id))
         self._tool_tag_ban_mx: Optional[mx.array] = mx.array(sorted(set(tool_ban)), dtype=mx.int32) if tool_ban else None
 
         # Precompute turn boundary token sequences
@@ -2250,6 +2261,8 @@ class StreamingGemma4VoiceEngine:
         visible_ids: List[int] = []
         decoded_so_far = ""
         in_thought = False
+        in_native_call = False
+        native_call_ids: List[int] = []
         finished_naturally = False
         post_passes = 0
         total_drafted = 0
@@ -2323,6 +2336,17 @@ class StreamingGemma4VoiceEngine:
                         piece = ""
                     elif in_thought:
                         piece = ""
+                    elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                        in_native_call = True
+                        native_call_ids = []
+                        piece = ""
+                    elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                        in_native_call = False
+                        piece = self._convert_native_tool_call_tokens(native_call_ids)
+                        native_call_ids = []
+                    elif in_native_call:
+                        native_call_ids.append(tok_id)
+                        piece = ""
                     else:
                         visible_ids.append(tok_id)
                         full_str = self.tokenizer.decode(visible_ids, skip_special_tokens=True)
@@ -2387,6 +2411,17 @@ class StreamingGemma4VoiceEngine:
                     in_thought = False
                     piece = ""
                 elif in_thought:
+                    piece = ""
+                elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                    in_native_call = True
+                    native_call_ids = []
+                    piece = ""
+                elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                    in_native_call = False
+                    piece = self._convert_native_tool_call_tokens(native_call_ids)
+                    native_call_ids = []
+                elif in_native_call:
+                    native_call_ids.append(tok_id)
                     piece = ""
                 else:
                     visible_ids.append(tok_id)
@@ -2513,6 +2548,26 @@ class StreamingGemma4VoiceEngine:
             return int(sorted_idx[0, picked].item())
         return int(mx.random.categorical(scaled).item())
 
+    def _convert_native_tool_call_tokens(self, native_ids: Sequence[int]) -> str:
+        """Convert Gemma 4 native `<|tool_call>call:name{...}<tool_call|>` token IDs into `<TOOL ... />`."""
+        parts: List[str] = []
+        chunk: List[int] = []
+        for tid in native_ids:
+            if self.quote_id >= 0 and tid == self.quote_id:
+                if chunk:
+                    parts.append(self.tokenizer.decode(chunk, skip_special_tokens=True))
+                    chunk.clear()
+                parts.append('"')
+            else:
+                chunk.append(int(tid))
+        if chunk:
+            parts.append(self.tokenizer.decode(chunk, skip_special_tokens=True))
+        raw = "".join(parts).strip()
+        if not raw:
+            return ""
+        # Emit wrapped native call marker so ToolAwareClauseParser parses it cleanly into a real tool call
+        return f"<|tool_call>{raw}<tool_call|>"
+
     def _decode_from_logits(
         self,
         logits: mx.array,
@@ -2534,6 +2589,8 @@ class StreamingGemma4VoiceEngine:
         visible_ids: List[int] = []
         decoded_so_far = ""
         in_thought = False
+        in_native_call = False
+        native_call_ids: List[int] = []
         cur_logits = logits
         cur_h_norm = first_h_norm
         finished_naturally = False
@@ -2546,12 +2603,16 @@ class StreamingGemma4VoiceEngine:
             # so tool names/arguments stay 100% deterministic, warm conversational temp for spoken words!
             eff_temp = temperature
             eff_rep = repetition_penalty
-            if tool_temperature is not None and decoded_so_far:
-                last_open = decoded_so_far.rfind("<")
-                last_close = decoded_so_far.rfind(">")
-                if last_open > last_close:
+            if tool_temperature is not None and (in_native_call or decoded_so_far):
+                if in_native_call:
                     eff_temp = float(tool_temperature)
                     eff_rep = 1.0
+                else:
+                    last_open = decoded_so_far.rfind("<")
+                    last_close = decoded_so_far.rfind(">")
+                    if last_open > last_close:
+                        eff_temp = float(tool_temperature)
+                        eff_rep = 1.0
 
             with self._mlx_lock:
                 tok_id = self._sample_token(
@@ -2568,7 +2629,7 @@ class StreamingGemma4VoiceEngine:
 
             generated_ids.append(tok_id)
 
-            # Skip internal `<|channel>thought...<channel|>` tokens if model ever emits them
+            # Skip internal `<|channel>thought...<channel|>` tokens and buffer native `<|tool_call>...<tool_call|>`
             if tok_id == self.soc_id:
                 in_thought = True
                 piece = ""
@@ -2576,6 +2637,17 @@ class StreamingGemma4VoiceEngine:
                 in_thought = False
                 piece = ""
             elif in_thought:
+                piece = ""
+            elif self.sotc_id >= 0 and tok_id == self.sotc_id:
+                in_native_call = True
+                native_call_ids = []
+                piece = ""
+            elif self.eotc_id >= 0 and tok_id == self.eotc_id and in_native_call:
+                in_native_call = False
+                piece = self._convert_native_tool_call_tokens(native_call_ids)
+                native_call_ids = []
+            elif in_native_call:
+                native_call_ids.append(tok_id)
                 piece = ""
             else:
                 visible_ids.append(tok_id)

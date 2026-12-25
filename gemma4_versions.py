@@ -811,8 +811,18 @@ def _download_hf_lora(repo_id: str, *, subdir: Optional[str] = None) -> Optional
         print(f"[Gemma4] Downloading spoken-dialogue LoRA from hf://{repo_id} (67 MB, cached locally)...", flush=True)
         snap = snapshot_download(repo_id=repo_id, allow_patterns=patterns)
         target = (Path(snap) / subdir) if subdir else Path(snap)
-        if target.exists() and any(target.iterdir()):
+        if target.exists() and any(
+            (target / fn).exists() for fn in ("adapters.safetensors", "adapter_model.safetensors", "adapter_config.json")
+        ):
             return str(target)
+        # Fallback: if a subdir (e.g. 'mlx') was requested but repo stores adapter weights at root
+        if subdir:
+            snap_root = snapshot_download(
+                repo_id=repo_id, allow_patterns=["adapter_config.json", "adapters.safetensors"]
+            )
+            root_p = Path(snap_root)
+            if (root_p / "adapters.safetensors").exists():
+                return str(root_p)
     except Exception as exc:
         print(f"[Gemma4] Could not fetch HF LoRA {repo_id!r} ({exc}); falling back to base Gemma 4 E4B.", flush=True)
     return None
