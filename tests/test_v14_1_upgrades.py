@@ -13,14 +13,83 @@ import pytest
 
 from agents.eot_detector import (
     SemanticEoTDetector,
+    decide_turn_completeness,
     estimate_acoustic_completeness,
     score_speculative_draft_completeness,
 )
 from audio.speculative_tts import SpeculativeTTSBuffer, extract_first_speakable_clause
 
 
+def test_model_driven_turn_completeness_decision_and_ws_pause_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Incomplete / mid-sentence model probability -> WAIT
+    d_wait = decide_turn_completeness(
+        speech_ms=1400,
+        silence_ms=520,
+        in_turn_pauses=0,
+        acoustic_score=0.55,
+        model_prob_complete=0.28,
+        patience="balanced",
+    )
+    assert d_wait.action == "WAIT"
+    assert d_wait.suggested_extra_wait_ms >= 400
+
+    # Complete question/command model probability -> COMMIT
+    d_commit = decide_turn_completeness(
+        speech_ms=1600,
+        silence_ms=520,
+        in_turn_pauses=0,
+        acoustic_score=0.72,
+        model_prob_complete=0.91,
+        patience="balanced",
+    )
+    assert d_commit.action == "COMMIT"
+
+    # Hard ceiling commits even if model unsure so call never hangs
+    d_ceil = decide_turn_completeness(
+        speech_ms=1600,
+        silence_ms=1800,
+        in_turn_pauses=0,
+        acoustic_score=0.40,
+        model_prob_complete=0.35,
+        patience="balanced",
+    )
+    assert d_ceil.action == "COMMIT"
+    assert d_ceil.reason == "max_silence_reached"
+
+    # WebSocket /ws/voice pause_check integration test
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.delenv("VOICE_AGENT_API_KEY", raising=False)
+    import cloud.server as srv
+
+    with TestClient(srv.app) as client:
+        with client.websocket_connect("/ws/voice") as ws:
+            _ = ws.receive_json()  # ready
+            pcm = (0.15 * np.sin(2.0 * np.pi * 220.0 * np.arange(8000) / 16000.0)).astype(np.float32)
+            ws.send_bytes(pcm.tobytes())
+            # Early short pause -> WAIT (keeps buffered audio!)
+            ws.send_json({"type": "pause_check", "speech_ms": 250, "silence_ms": 480, "in_turn_pauses": 0, "patience": "balanced"})
+            ev_wait = ws.receive_json()
+            assert ev_wait["type"] == "eot_decision"
+            assert ev_wait["action"] == "WAIT"
+
+            # Extended max silence -> COMMIT and triggers turn automatically!
+            ws.send_json({"type": "pause_check", "speech_ms": 1400, "silence_ms": 1700, "in_turn_pauses": 0, "patience": "balanced"})
+            ev_com = ws.receive_json()
+            assert ev_com["type"] == "eot_decision"
+            assert ev_com["action"] == "COMMIT"
+            seen_done = False
+            for _ in range(10):
+                msg = ws.receive()
+                if msg.get("text"):
+                    d = srv.json.loads(msg["text"])
+                    if d.get("type") == "turn_done":
+                        seen_done = True
+                        break
+            assert seen_done
+
+
 def test_semantic_eot_shortens_complete_turns_and_holds_uncertain_turns() -> None:
-    det = SemanticEoTDetector(fast_ep_frames=10, min_speech_frames_for_fast=14, enabled=True)
+    det = SemanticEoTDetector(fast_ep_frames=12, min_speech_frames_for_fast=18, enabled=True)
 
     # Falling energy contour (natural phrase end) + falling pitch sinusoid
     sr = 16000
@@ -34,11 +103,11 @@ def test_semantic_eot_shortens_complete_turns_and_holds_uncertain_turns() -> Non
     ac_score = estimate_acoustic_completeness(falling_pcm, falling_dbs)
     assert ac_score >= 0.65
 
-    # Case 1: High-confidence <TOOL ... /> speculative draft -> shortens 18 -> 10 frames (320 ms)
+    # Case 1: High-confidence <TOOL ... /> speculative draft -> shortens 18 -> 12 frames (384 ms)
     dec_tool = det.evaluate(
         base_ep_frames=18,
         speech_frames=28,
-        silence_frames=10,
+        silence_frames=12,
         in_turn_pauses=0,
         recent_pcm=falling_pcm,
         recent_speech_dbs=falling_dbs,
@@ -46,7 +115,7 @@ def test_semantic_eot_shortens_complete_turns_and_holds_uncertain_turns() -> Non
         drafted_tokens=9,
         draft_done=False,
     )
-    assert dec_tool.recommended_ep_frames == 10
+    assert dec_tool.recommended_ep_frames == 12
     assert dec_tool.should_commit_early is True
     assert dec_tool.reason == "high_conf_eot"
 

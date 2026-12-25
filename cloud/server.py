@@ -44,6 +44,10 @@ from agents.async_escalation import (
     EscalationConfig,
     register_escalation_tools,
 )
+from agents.eot_detector import (
+    decide_turn_completeness,
+    estimate_acoustic_completeness,
+)
 from agents.symbolic_world_model import (
     SessionWorldState,
     SymbolicWorldModel,
@@ -960,6 +964,7 @@ async def ws_voice(ws: WebSocket) -> None:
     )
 
     try:
+        audio_chunk_seq = 0
         while True:
             msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":
@@ -968,6 +973,7 @@ async def ws_voice(ws: WebSocket) -> None:
                 arr = np.frombuffer(msg["bytes"], dtype=np.float32)
                 if arr.size > 0:
                     pcm_chunks.append(arr)
+                    audio_chunk_seq += 1
             elif msg.get("text") is not None:
                 data = json.loads(msg["text"])
                 mtype = str(data.get("type", "")).lower()
@@ -975,6 +981,76 @@ async def ws_voice(ws: WebSocket) -> None:
                     cancel_ev.set()
                     pcm_chunks.clear()
                     await ws.send_json({"type": "barge_in_ack"})
+                elif mtype == "pause_check":
+                    # Model-driven semantic turn-taking: ask Gemma 4 E4B whether the user
+                    # finished their thought (COMMIT) or paused mid-sentence (WAIT)!
+                    if not pcm_chunks:
+                        await ws.send_json({"type": "eot_decision", "action": "WAIT", "prob_complete": 0.0, "reason": "empty"})
+                        continue
+                    seq_before = audio_chunk_seq
+                    buf_pcm = np.concatenate(pcm_chunks)
+                    speech_ms = float(data.get("speech_ms") or (buf_pcm.size / 16.0))
+                    silence_ms = float(data.get("silence_ms") or 520.0)
+                    in_turn_pauses = int(data.get("in_turn_pauses") or 0)
+                    patience = str(data.get("patience") or "balanced")
+
+                    ac_score = estimate_acoustic_completeness(buf_pcm)
+                    model_pc: Optional[float] = None
+                    probe_ms = 0.0
+                    if hasattr(session, "probe_turn_completeness"):
+                        t_p = time.monotonic()
+                        try:
+                            probe_res = await loop.run_in_executor(None, session.probe_turn_completeness, buf_pcm)
+                            model_pc = float(probe_res.get("prob_complete", 0.5))
+                            probe_ms = float(probe_res.get("latency_ms", (time.monotonic() - t_p) * 1000.0))
+                        except Exception as exc:
+                            print(f"[EoT Probe] fallback to acoustic ({exc})", flush=True)
+
+                    dec = decide_turn_completeness(
+                        speech_ms=speech_ms,
+                        silence_ms=silence_ms,
+                        in_turn_pauses=in_turn_pauses,
+                        acoustic_score=ac_score,
+                        model_prob_complete=model_pc,
+                        patience=patience,
+                    )
+                    # If user resumed speaking while the probe ran, NEVER interrupt them!
+                    if audio_chunk_seq != seq_before and dec.action == "COMMIT":
+                        await ws.send_json(
+                            {
+                                "type": "eot_decision",
+                                "action": "WAIT",
+                                "prob_complete": round(dec.prob_complete, 3),
+                                "reason": "user_resumed_during_probe",
+                                "extra_wait_ms": 500,
+                                "latency_ms": round(probe_ms, 1),
+                            }
+                        )
+                    elif dec.action == "COMMIT":
+                        await ws.send_json(
+                            {
+                                "type": "eot_decision",
+                                "action": "COMMIT",
+                                "prob_complete": round(dec.prob_complete, 3),
+                                "reason": dec.reason,
+                                "extra_wait_ms": 0,
+                                "latency_ms": round(probe_ms, 1),
+                            }
+                        )
+                        full_pcm = np.concatenate(pcm_chunks)
+                        pcm_chunks.clear()
+                        await _launch_turn(audio_pcm=full_pcm)
+                    else:
+                        await ws.send_json(
+                            {
+                                "type": "eot_decision",
+                                "action": "WAIT",
+                                "prob_complete": round(dec.prob_complete, 3),
+                                "reason": dec.reason,
+                                "extra_wait_ms": dec.suggested_extra_wait_ms,
+                                "latency_ms": round(probe_ms, 1),
+                            }
+                        )
                 elif mtype == "audio_end":
                     if pcm_chunks:
                         full_pcm = np.concatenate(pcm_chunks)

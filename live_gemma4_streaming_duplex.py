@@ -1748,15 +1748,19 @@ def run_live(args: argparse.Namespace) -> None:
     is_ducked = False
     last_user_voice_t = time.monotonic()
 
-    # v14 Speculative Listening + Speculative TTS state (runs strictly on main thread -> same MLX Metal stream!)
+    # v14 Speculative Listening + Speculative TTS + Model-Driven EoT Hold-Back state
     spec_started_for_pause = False
     spec_tts_dispatched = False
+    eot_probe_checked = False
+    eot_hold_extra_frames = 0
 
     def _cancel_and_rollback_spec() -> None:
-        nonlocal spec_started_for_pause, spec_tts_dispatched
+        nonlocal spec_started_for_pause, spec_tts_dispatched, eot_probe_checked, eot_hold_extra_frames
         if spec_tts_buf is not None:
             spec_tts_buf.cancel()
         spec_tts_dispatched = False
+        eot_probe_checked = False
+        eot_hold_extra_frames = 0
         if engine.has_active_speculative_draft:
             engine.abort_speculative_draft()
         spec_started_for_pause = False
@@ -2099,6 +2103,8 @@ def run_live(args: argparse.Namespace) -> None:
                             in_turn_pauses += 1
                         speech_frames += 1
                         silence_frames = 0
+                        eot_probe_checked = False
+                        eot_hold_extra_frames = 0
                         turn_raw_dbs.append(frame_db)
                         recent_speech_pcm.append(frame)
                         if (
@@ -2168,7 +2174,9 @@ def run_live(args: argparse.Namespace) -> None:
                             draft_done=engine.speculative_draft_done,
                             override_ms=args.endpoint_ms,
                         )
-                        silence_end_frames = eot_dec.recommended_ep_frames
+                        silence_end_frames = eot_dec.recommended_ep_frames + eot_hold_extra_frames
+                    elif eot_hold_extra_frames > 0:
+                        silence_end_frames += eot_hold_extra_frames
 
                     # v14 Speculative Listening (single-thread incremental on main MLX stream!):
                     # Once trailing silence reaches 224 ms (frame 7), Metal GPU is idle until endpointing —
@@ -2231,6 +2239,40 @@ def run_live(args: argparse.Namespace) -> None:
                             sid, _ = spec_tts_buf.begin(sp_norm)
                             clause_q.put(("__spec_prefetch__", sid, first_cl))
                             spec_tts_dispatched = True
+
+                    # v14.2 Model-driven Semantic Turn-Taking gate: before committing a turn early,
+                    # ask Gemma 4 E4B's frozen-KV EoT probe whether the user is mid-sentence (`WAIT`)
+                    # vs finished (`COMPLETE`). If `WAIT`, grant +450ms patience so we don't cut them off!
+                    if (
+                        silence_frames >= silence_end_frames
+                        and eot_detector.enabled
+                        and not eot_probe_checked
+                        and not args.endpoint_ms
+                        and silence_frames < 42
+                        and speech_frames >= min_speech_frames
+                        and recent_speech_pcm
+                        and hasattr(engine, "classify_turn_completeness")
+                        and not (
+                            overlap_ctrl is not None
+                            and (overlap_ctrl.floor.paused_audio or overlap_ctrl.floor.turn_started_via_collision)
+                        )
+                    ):
+                        eot_probe_checked = True
+                        probe_clip = np.concatenate(list(recent_speech_pcm))
+                        try:
+                            eot_m = engine.classify_turn_completeness(probe_clip)
+                            if float(eot_m.get("prob_complete", 1.0)) < 0.58:
+                                eot_hold_extra_frames = min(22, eot_hold_extra_frames + 14)
+                                silence_end_frames += 14
+                                if spec_tts_buf is not None:
+                                    spec_tts_buf.cancel()
+                                    spec_tts_dispatched = False
+                                print(
+                                    f"  [EoT] User mid-thought (P_complete={eot_m.get('prob_complete', 0.0):.2f}) -> waiting +450ms...",
+                                    flush=True,
+                                )
+                        except Exception:
+                            pass
 
                     if silence_frames >= silence_end_frames:
                         in_speech = False

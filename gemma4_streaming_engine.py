@@ -945,6 +945,11 @@ class StreamingGemma4VoiceEngine:
         self._overlap_label_ids: Optional[Dict[str, int]] = None
         self._overlap_close_ids: Optional[List[int]] = None
 
+        # v14.2: Detached frozen-KV semantic End-of-Turn (COMPLETE vs WAIT) probe (0 extra weights)
+        self._eot_probe_cache: Optional[List[Any]] = None
+        self._eot_probe_snap: Optional[List[Dict[str, Any]]] = None
+        self._eot_label_ids: Optional[Dict[str, int]] = None
+
         # Persistent KV cache (only 24 primary layers! Layers 24..41 share KV from <24)
         self.first_kv_shared_idx = int(self.text_model.first_kv_shared_layer_idx)  # 24
         self.cache: List[Any] = self._make_cache()
@@ -1234,6 +1239,117 @@ class StreamingGemma4VoiceEngine:
             "probs": probs,
             "latency_ms": (time.monotonic() - t0) * 1000.0,
             "audio_tokens": n_audio_tok,
+        }
+
+    # ── v14.2 Zero-Weight Model-Driven Semantic Turn-Taking (COMPLETE vs WAIT) Probe ──
+
+    _EOT_PROBE_PROMPT = (
+        "You are a conversational turn-taking classifier for a live voice assistant. "
+        "Listen carefully to the user's speech up to a brief pause and decide whether the user "
+        "has FINISHED their turn or is STILL SPEAKING / MID-THOUGHT. Output ONLY one letter:\n"
+        "C = COMPLETE turn (finished question, command, greeting, or full statement ready for an immediate reply).\n"
+        "W = WAIT / INCOMPLETE (paused mid-sentence, trailing off on 'um/uh/and/so/but/because/I want to/can you...', "
+        "listing items, hesitating, or still formulating their thought — let the user keep speaking!)."
+    )
+
+    def init_eot_probe(self) -> float:
+        """Pre-prefill the detached ~100-token semantic turn-taking probe into a scratch KV cache."""
+        t0 = time.monotonic()
+        if self._overlap_audio_encoder is None:
+            self._overlap_audio_encoder = StreamingGemma4AudioEncoder(
+                self.model, self.processor.feature_extractor
+            )
+        probe_cache = self._make_cache()
+        sys_text = f"<bos><|turn>system\n{self._EOT_PROBE_PROMPT}<turn|>\n<|turn>user\n"
+        sys_ids = self.tokenizer.encode(sys_text, add_special_tokens=False) + [self.boa_id]
+        self.prefill_text_ids_fast(sys_ids, target_cache=probe_cache)
+        self._eot_probe_snap = clone_kv_caches(probe_cache)
+        self._eot_probe_cache = probe_cache
+        if self._overlap_close_ids is None:
+            self._overlap_close_ids = list(self._user_audio_close_ids)
+
+        label_ids: Dict[str, int] = {}
+        for ch in ("C", "W"):
+            ids = self.tokenizer.encode(ch, add_special_tokens=False)
+            if not ids:
+                raise RuntimeError(f"Tokenizer returned empty IDs for EoT label {ch!r}")
+            label_ids[ch] = int(ids[-1])
+        self._eot_label_ids = label_ids
+        return (time.monotonic() - t0) * 1000.0
+
+    def classify_turn_completeness(self, pcm_16k: np.ndarray) -> Dict[str, Any]:
+        """Classify whether the user's utterance so far is COMPLETE (`C`) or INCOMPLETE/WAIT (`W`).
+
+        Runs ONE forward pass over the last <=3.5s of user speech against a detached frozen-KV
+        probe (~75-95 ms on Apple Silicon MLX, 0 extra weights, never touches main conversation KV).
+        """
+        t0 = time.monotonic()
+        if self._eot_probe_snap is None or self._eot_probe_cache is None:
+            self.init_eot_probe()
+        assert self._overlap_audio_encoder is not None
+        assert self._eot_probe_cache is not None
+        assert self._eot_probe_snap is not None
+        assert self._eot_label_ids is not None
+        assert self._overlap_close_ids is not None
+
+        pcm = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        max_samples = int(3.5 * MIC_SR)
+        if pcm.size > max_samples:
+            pcm = pcm[-max_samples:]
+        if pcm.size < int(0.12 * MIC_SR):
+            return {
+                "label": "WAIT",
+                "prob_complete": 0.20,
+                "prob_wait": 0.80,
+                "latency_ms": (time.monotonic() - t0) * 1000.0,
+            }
+
+        peak = float(np.max(np.abs(pcm)))
+        if peak < 0.005:
+            return {
+                "label": "WAIT",
+                "prob_complete": 0.15,
+                "prob_wait": 0.85,
+                "latency_ms": (time.monotonic() - t0) * 1000.0,
+            }
+        pcm = np.clip(pcm * min(5.0, 0.35 / peak), -1.0, 1.0).astype(np.float32)
+
+        restore_kv_caches(self._eot_probe_cache, self._eot_probe_snap)
+        self._overlap_audio_encoder.reset()
+        with self._mlx_lock:
+            emb1 = self._overlap_audio_encoder.push_pcm(pcm, min_tokens=1)
+            emb2 = self._overlap_audio_encoder.flush()
+            parts = [e for e in (emb1, emb2) if e is not None and e.shape[1] > 0]
+            if not parts:
+                return {
+                    "label": "WAIT",
+                    "prob_complete": 0.25,
+                    "prob_wait": 0.75,
+                    "latency_ms": (time.monotonic() - t0) * 1000.0,
+                }
+            audio_emb = mx.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+
+        self.prefill_audio_embeds_fast(audio_emb, target_cache=self._eot_probe_cache)
+        close_ids = self._overlap_close_ids
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1], target_cache=self._eot_probe_cache)
+        logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+            target_cache=self._eot_probe_cache,
+        )
+        last_logits = logits[0, -1, :]
+        sel_ids = mx.array([self._eot_label_ids["C"], self._eot_label_ids["W"]], dtype=mx.int32)
+        vals = np.array(last_logits[sel_ids].astype(mx.float32).tolist(), dtype=np.float64)
+        vals = vals - float(np.max(vals))
+        exps = np.exp(vals)
+        p_c = float(exps[0] / (exps[0] + exps[1] + 1e-12))
+        p_w = 1.0 - p_c
+        return {
+            "label": "COMPLETE" if p_c >= 0.65 else "WAIT",
+            "prob_complete": p_c,
+            "prob_wait": p_w,
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
         }
 
     def set_system_prompt(self, system_prompt: str) -> float:

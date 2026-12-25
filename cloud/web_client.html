@@ -584,6 +584,11 @@
         <option value="logistics">Profile: Logistics</option>
         <option value="retail">Profile: Retail Edge</option>
       </select>
+      <select id="selPatience" title="How patiently the model waits while you think mid-sentence">
+        <option value="balanced" selected>Turn: Balanced</option>
+        <option value="patient">Turn: Patient</option>
+        <option value="snappy">Turn: Snappy</option>
+      </select>
       <select id="selLang">
         <option value="auto">Lang: Auto (12 langs)</option>
         <option value="en">English</option>
@@ -627,6 +632,7 @@
     const btnTestAudio = document.getElementById("btnTestAudio");
     const btnReset = document.getElementById("btnReset");
     const selProfile = document.getElementById("selProfile");
+    const selPatience = document.getElementById("selPatience");
     const selLang = document.getElementById("selLang");
     const chkTts = document.getElementById("chkTts");
     const txtIn = document.getElementById("txtIn");
@@ -680,9 +686,27 @@
     let ws = null, audioCtx = null, mediaStream = null, micNode = null;
     let activeSources = new Set(); // Set<{ src: AudioBufferSourceNode, gain: GainNode }>
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
+    let inTurnPauses = 0, pauseCheckInFlight = false, nextCheckMs = 520;
+    let preRoll = []; // ~180 ms pre-roll so first syllable is never clipped
     let bargeFrames = 0, playbackStartedAt = 0, audioChunksPlayed = 0;
     let isAssistantPlaying = false;
     let speakVizTimer = null;
+
+    function patienceDefaults() {
+      const p = selPatience ? selPatience.value : "balanced";
+      if (p === "snappy") return { firstCheckMs: 420, maxSilMs: 1150 };
+      if (p === "patient") return { firstCheckMs: 720, maxSilMs: 2200 };
+      return { firstCheckMs: 540, maxSilMs: 1650 };
+    }
+
+    function resetTurnCapture() {
+      speaking = false;
+      speechFrames = 0;
+      silenceFrames = 0;
+      inTurnPauses = 0;
+      pauseCheckInFlight = false;
+      nextCheckMs = patienceDefaults().firstCheckMs;
+    }
 
     function addLog(cls, text) {
       if (emptyState && emptyState.parentNode) emptyState.remove();
@@ -863,31 +887,75 @@
         return;
       }
 
-      const isVoice = rms > 0.016;
+      const frameMs = (inp.length / sampleRate) * 1000.0;
+      // Dual-threshold hysteresis: higher onset (0.018), gentler sustain (0.009) so soft endings
+      // never prematurely start the silence timer while you are still talking!
+      const isVoice = speaking ? (rms > 0.0095) : (rms > 0.018);
+
       if (isVoice) {
-        speaking = true;
+        if (!speaking) {
+          speaking = true;
+          speechFrames = 0;
+          silenceFrames = 0;
+          inTurnPauses = 0;
+          pauseCheckInFlight = false;
+          nextCheckMs = patienceDefaults().firstCheckMs;
+          // Flush ~180 ms pre-roll so the first syllable is preserved
+          for (const pr of preRoll) ws.send(pr.buffer);
+          preRoll = [];
+        } else {
+          // If the user paused >= 200 ms and resumed speaking, count a mid-thought pause
+          // and give the speaker extra patience!
+          if (silenceFrames * frameMs >= 200) {
+            inTurnPauses++;
+          }
+          silenceFrames = 0;
+          pauseCheckInFlight = false;
+          const cfg = patienceDefaults();
+          nextCheckMs = cfg.firstCheckMs + Math.min(450, inTurnPauses * 180);
+        }
         speechFrames++;
-        silenceFrames = 0;
-        setVisualState("listening", "Hearing you...");
+        setVisualState("listening", inTurnPauses > 0 ? "Hearing you (keep going)..." : "Hearing you...");
         const pcm16 = downsampleTo16k(inp, sampleRate);
         ws.send(pcm16.buffer);
       } else if (speaking) {
         silenceFrames++;
-        const pcm16 = downsampleTo16k(inp, sampleRate);
-        ws.send(pcm16.buffer);
-        const frameMs = (inp.length / sampleRate) * 1000.0;
-        const neededFrames = Math.max(6, Math.round(380 / Math.max(10, frameMs)));
-        if (silenceFrames >= neededFrames) {
-          speaking = false;
-          if (speechFrames >= 3) {
+        const silMs = silenceFrames * frameMs;
+        const spMs = speechFrames * frameMs;
+        // Stream only the first ~260 ms of trailing silence for natural acoustic closure
+        if (silMs <= 260) {
+          const pcm16 = downsampleTo16k(inp, sampleRate);
+          ws.send(pcm16.buffer);
+        }
+
+        const cfg = patienceDefaults();
+        const hardMaxMs = cfg.maxSilMs + Math.min(500, inTurnPauses * 220);
+
+        // Ask Gemma 4 E4B whether the user finished (COMMIT) or is still thinking (WAIT)!
+        if (!pauseCheckInFlight && silMs >= nextCheckMs && silMs < hardMaxMs && spMs >= 220) {
+          pauseCheckInFlight = true;
+          setVisualState("listening", "Checking if you're finished...");
+          ws.send(JSON.stringify({
+            type: "pause_check",
+            speech_ms: Math.round(spMs),
+            silence_ms: Math.round(silMs),
+            in_turn_pauses: inTurnPauses,
+            patience: selPatience ? selPatience.value : "balanced",
+          }));
+        } else if (silMs >= hardMaxMs) {
+          const hadEnough = spMs >= 220;
+          resetTurnCapture();
+          if (hadEnough) {
             setVisualState("speaking", "Responding...");
             ws.send(JSON.stringify({ type: "audio_end" }));
           } else {
             setVisualState("listening", "Listening hands-free...");
           }
-          speechFrames = 0;
-          silenceFrames = 0;
         }
+      } else {
+        // Idle: maintain a short ~180 ms pre-roll ring buffer
+        preRoll.push(downsampleTo16k(inp, sampleRate));
+        if (preRoll.length > 8) preRoll.shift();
       }
     }
 
@@ -998,6 +1066,21 @@
           addLog("tool", `Tool → ${(m.tools || []).join(", ")}`);
         } else if (m.type === "tool_result") {
           addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 160)}`);
+        } else if (m.type === "eot_decision") {
+          pauseCheckInFlight = false;
+          const pct = typeof m.prob_complete === "number" ? Math.round(m.prob_complete * 100) : null;
+          if (m.action === "COMMIT") {
+            resetTurnCapture();
+            telSpec.textContent = pct !== null ? `EoT Commit (${pct}%)` : "EoT Commit";
+            setVisualState("speaking", "Responding...");
+          } else {
+            const extra = typeof m.extra_wait_ms === "number" ? m.extra_wait_ms : 500;
+            nextCheckMs += Math.max(350, extra);
+            telSpec.textContent = pct !== null ? `Waiting (${pct}% done)` : "Waiting for you";
+            if (speaking) {
+              setVisualState("listening", "Waiting — take your time...");
+            }
+          }
         } else if (m.type === "assistant_clause") {
           addLog("asst", m.text);
         } else if (m.type === "turn_done") {

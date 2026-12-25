@@ -56,6 +56,128 @@ class EoTDecision:
     reason: str
 
 
+@dataclass(frozen=True)
+class TurnCompletenessDecision:
+    """Model-driven turn-taking decision: COMMIT (respond now) vs WAIT (let user speak more)."""
+
+    action: str               # "COMMIT" or "WAIT"
+    prob_complete: float      # calibrated [0, 1] probability user finished their turn
+    prob_wait: float          # 1 - prob_complete
+    acoustic_score: float
+    model_prob_complete: Optional[float]
+    suggested_extra_wait_ms: int
+    reason: str
+
+
+def decide_turn_completeness(
+    *,
+    speech_ms: float,
+    silence_ms: float,
+    in_turn_pauses: int = 0,
+    acoustic_score: float = 0.5,
+    model_prob_complete: Optional[float] = None,
+    patience: str = "balanced",
+) -> TurnCompletenessDecision:
+    """Decide whether the agent should RESPOND (`COMMIT`) or let the user keep talking (`WAIT`).
+
+    Deliberately biased toward patience when uncertain so the model never interrupts a
+    user mid-thought, while still committing crisply on complete questions and commands.
+    """
+    mode = str(patience or "balanced").strip().lower()
+    # Thresholds per patience preset
+    if mode == "snappy":
+        commit_thresh = 0.58
+        max_sil_ms = 1100
+        min_speech_ms = 320
+    elif mode == "patient":
+        commit_thresh = 0.78
+        max_sil_ms = 2100
+        min_speech_ms = 550
+    else:  # balanced (default)
+        commit_thresh = 0.68
+        max_sil_ms = 1550
+        min_speech_ms = 420
+
+    # If the user already paused once mid-thought, give extra breathing room
+    if in_turn_pauses > 0:
+        max_sil_ms += min(450, in_turn_pauses * 220)
+        commit_thresh = min(0.86, commit_thresh + 0.06)
+
+    # Hard ceiling: after extended full silence, commit cleanly so we never hang forever
+    if silence_ms >= max_sil_ms:
+        p_c = float(model_prob_complete) if model_prob_complete is not None else float(acoustic_score)
+        return TurnCompletenessDecision(
+            action="COMMIT",
+            prob_complete=max(p_c, 0.70),
+            prob_wait=min(1.0 - p_c, 0.30),
+            acoustic_score=float(acoustic_score),
+            model_prob_complete=model_prob_complete,
+            suggested_extra_wait_ms=0,
+            reason="max_silence_reached",
+        )
+
+    # Very short clip (<min_speech_ms) during early pause -> likely just started speaking ("Um...", "Hey...")
+    if speech_ms < min_speech_ms and silence_ms < (max_sil_ms - 300):
+        p_c = float(model_prob_complete) if model_prob_complete is not None else 0.30
+        if p_c < 0.85:
+            return TurnCompletenessDecision(
+                action="WAIT",
+                prob_complete=min(p_c, 0.40),
+                prob_wait=max(1.0 - p_c, 0.60),
+                acoustic_score=float(acoustic_score),
+                model_prob_complete=model_prob_complete,
+                suggested_extra_wait_ms=550,
+                reason="short_utterance_wait",
+            )
+
+    if model_prob_complete is not None:
+        # Gemma 4 E4B semantic probe dominates (80%), acoustic contour refines (20%)
+        fused = float(np.clip(0.80 * float(model_prob_complete) + 0.20 * float(acoustic_score), 0.0, 1.0))
+        # Relax threshold slightly as silence grows past 850 ms
+        eff_thresh = commit_thresh - (0.08 if silence_ms >= 850 else 0.0)
+        if fused >= eff_thresh and float(model_prob_complete) >= (eff_thresh - 0.06):
+            return TurnCompletenessDecision(
+                action="COMMIT",
+                prob_complete=fused,
+                prob_wait=1.0 - fused,
+                acoustic_score=float(acoustic_score),
+                model_prob_complete=float(model_prob_complete),
+                suggested_extra_wait_ms=0,
+                reason="model_semantic_complete",
+            )
+        return TurnCompletenessDecision(
+            action="WAIT",
+            prob_complete=fused,
+            prob_wait=1.0 - fused,
+            acoustic_score=float(acoustic_score),
+            model_prob_complete=float(model_prob_complete),
+            suggested_extra_wait_ms=550 if silence_ms < 850 else 450,
+            reason="model_semantic_incomplete",
+        )
+
+    # Acoustic-only fallback (mock / CUDA without probe): require strong closure or >=800ms silence
+    eff_ac_thresh = commit_thresh - (0.12 if silence_ms >= 850 else 0.0)
+    if acoustic_score >= eff_ac_thresh and silence_ms >= 550:
+        return TurnCompletenessDecision(
+            action="COMMIT",
+            prob_complete=float(acoustic_score),
+            prob_wait=1.0 - float(acoustic_score),
+            acoustic_score=float(acoustic_score),
+            model_prob_complete=None,
+            suggested_extra_wait_ms=0,
+            reason="acoustic_complete",
+        )
+    return TurnCompletenessDecision(
+        action="WAIT",
+        prob_complete=float(acoustic_score),
+        prob_wait=1.0 - float(acoustic_score),
+        acoustic_score=float(acoustic_score),
+        model_prob_complete=None,
+        suggested_extra_wait_ms=500,
+        reason="acoustic_waiting",
+    )
+
+
 def estimate_acoustic_completeness(
     recent_pcm: Optional[np.ndarray],
     recent_speech_dbs: Optional[Sequence[float]] = None,
@@ -171,12 +293,12 @@ class SemanticEoTDetector:
     def __init__(
         self,
         *,
-        fast_ep_frames: int = 10,
-        min_speech_frames_for_fast: int = 14,
+        fast_ep_frames: int = 12,
+        min_speech_frames_for_fast: int = 18,
         enabled: bool = True,
     ) -> None:
-        self.fast_ep_frames = max(8, int(fast_ep_frames))
-        self.min_speech_frames_for_fast = max(8, int(min_speech_frames_for_fast))
+        self.fast_ep_frames = max(9, int(fast_ep_frames))
+        self.min_speech_frames_for_fast = max(10, int(min_speech_frames_for_fast))
         self.enabled = bool(enabled)
         self._last_decision: Optional[EoTDecision] = None
 
@@ -249,12 +371,13 @@ class SemanticEoTDetector:
             self._last_decision = dec
             return dec
 
-        # High confidence -> smoothly shorten endpoint window down to fast_ep_frames (320 ms)
-        if conf >= 0.78:
+        # High confidence -> require BOTH strong semantic completion AND non-abrupt acoustic contour
+        # so we never prematurely cut off a user who is mid-sentence or thinking!
+        if conf >= 0.80 and ac_score >= 0.58 and sem_score >= 0.80:
             rec = min(base_ep_frames, self.fast_ep_frames)
             reason = "high_conf_eot"
-        elif conf >= 0.68:
-            rec = min(base_ep_frames, self.fast_ep_frames + 2)  # ~384 ms
+        elif conf >= 0.72 and ac_score >= 0.52 and sem_score >= 0.70:
+            rec = min(base_ep_frames, self.fast_ep_frames + 3)  # ~480 ms
             reason = "med_conf_eot"
         else:
             rec = base_ep_frames
