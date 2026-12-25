@@ -312,3 +312,104 @@ def test_new_v14_1_modules_do_not_import_torch() -> None:
     assert "torch" not in agents.eot_detector.__dict__
     assert "torch" not in audio.speculative_tts.__dict__
     assert "torch" not in cloud.gemma4_mlx_engine.__dict__
+
+
+def test_tool_arg_normalization_unwraps_raw_and_xml_attrs() -> None:
+    from agents.background_worker import ToolAwareClauseParser, normalize_tool_args
+
+    # Bare string args previously became {"raw": "..."} and broke web_search
+    p = ToolAwareClauseParser()
+    _, cmds1 = p.feed('<TOOL name="web_search" args="capital of Maharashtra" />')
+    assert len(cmds1) == 1
+    assert cmds1[0]["name"] == "web_search"
+    assert cmds1[0]["args"]["query"] == "capital of Maharashtra"
+
+    # XML-style attribute args without args='{...}'
+    p2 = ToolAwareClauseParser()
+    _, cmds2 = p2.feed('<TOOL name="world_fact" query="current Chief Minister of Maharashtra" />')
+    assert len(cmds2) == 1
+    assert cmds2[0]["args"]["query"] == "current Chief Minister of Maharashtra"
+
+    # Synonyms & nested params
+    assert normalize_tool_args("web_search", {"raw": "current Chief Minister of Maharashtra"}) == {
+        "query": "current Chief Minister of Maharashtra"
+    }
+    assert normalize_tool_args("world_fact", {"params": {"q": "PM of India"}})["query"] == "PM of India"
+    assert normalize_tool_args("check_weather", {"raw": "Tokyo"}) == {"location": "Tokyo"}
+
+
+def test_dispatch_cmds_cloud_normalizes_and_records_redirected_calls(tmp_path) -> None:
+    from agents.background_worker import AsyncTaskManager
+    from agents.symbolic_world_model import SymbolicWorldModel
+    from cloud.server import _dispatch_cmds_cloud
+
+    executed = []
+    mgr = AsyncTaskManager(on_result=lambda *_: None)
+    mgr.register_tool("web_search", lambda args, ev, cb=None: {"ok": True, "q": args.get("query")}, description="search")
+    mgr.register_tool("world_fact", lambda args, ev, cb=None: {"ok": True, "q": args.get("query")}, description="fact")
+    orig_exec = mgr.execute
+
+    def _capture(name, params, replace_active=False):
+        executed.append((name, dict(params)))
+        return orig_exec(name, params, replace_active=replace_active)
+
+    mgr.execute = _capture  # type: ignore[method-assign]
+    wm = SymbolicWorldModel(profile="cloud_voice_assistant", store_path=tmp_path / "wm.json")
+    calls_out = []
+    cmds = [{"action": "TOOL", "name": "web_search", "args": {"raw": "current Chief Minister of Maharashtra"}}]
+    _dispatch_cmds_cloud(cmds, mgr, world_model=wm, dispatched_calls=calls_out)
+
+    assert len(executed) == 1
+    assert executed[0][0] == "world_fact"
+    assert executed[0][1]["query"] == "current Chief Minister of Maharashtra"
+    assert len(calls_out) == 1
+    assert calls_out[0]["name"] == "world_fact"
+    assert calls_out[0]["redirected_from"] == "web_search"
+    assert calls_out[0]["args"]["query"] == "current Chief Minister of Maharashtra"
+
+
+def test_ws_voice_emits_user_audio_meta_and_user_heard(monkeypatch) -> None:
+    import json
+    from fastapi.testclient import TestClient
+    import cloud.server as srv
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    with TestClient(srv.app) as client:
+        orig_create = srv.STATE.engine.create_session
+
+        def _patched_create(*args, **kwargs):
+            sess = orig_create(*args, **kwargs)
+            sess.transcribe_audio = lambda pcm: {
+                "text": "Who is the current Chief Minister of Maharashtra?",
+                "duration_s": 0.5,
+                "audio_tokens": 13,
+                "rms_db": -18.0,
+                "latency_ms": 42.0,
+            }
+            return sess
+
+        monkeypatch.setattr(srv.STATE.engine, "create_session", _patched_create)
+
+        with client.websocket_connect("/ws/voice") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "config", "tts": False})
+            assert ws.receive_json()["type"] == "config_ack"
+            pcm = (0.1 * np.ones(8000, dtype=np.float32)).tobytes()
+            ws.send_bytes(pcm)
+            ws.send_json({"type": "audio_end"})
+
+            seen = {}
+            for _ in range(20):
+                raw = ws.receive()
+                if "text" not in raw:
+                    continue
+                msg = json.loads(raw["text"])
+                seen[msg["type"]] = msg
+                if "user_heard" in seen and "turn_done" in seen:
+                    break
+            assert "user_audio_meta" in seen
+            assert "user_heard" in seen
+            assert seen["user_heard"]["text"] == "Who is the current Chief Minister of Maharashtra?"
+            assert seen["user_heard"]["turn_id"] == seen["user_audio_meta"]["turn_id"]

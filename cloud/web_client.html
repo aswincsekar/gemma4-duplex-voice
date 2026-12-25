@@ -439,6 +439,28 @@
       border-bottom-right-radius: 5px;
       box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.4);
     }
+    .msg.heard {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #eff6ff, #eef2ff);
+      color: #1e3a8a;
+      border: 1px solid rgba(37, 99, 235, 0.24);
+      border-bottom-right-radius: 5px;
+      box-shadow: var(--shadow-sm);
+    }
+    .msg.heard .heard-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: #3b82f6;
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .msg.heard .heard-text.pending {
+      font-style: italic;
+      color: #64748b;
+    }
     .msg.asst {
       align-self: flex-start;
       background: var(--surface);
@@ -596,6 +618,7 @@
         <option value="hi">Hindi</option>
       </select>
       <label class="toggle"><input type="checkbox" id="chkTts" checked /> Voice TTS</label>
+      <label class="toggle" title="Show what Gemma 4 E4B heard from your voice (detached zero-weight probe)"><input type="checkbox" id="chkHeard" checked /> Show Heard</label>
     </div>
 
     <div id="log" class="log-wrap">
@@ -635,6 +658,7 @@
     const selPatience = document.getElementById("selPatience");
     const selLang = document.getElementById("selLang");
     const chkTts = document.getElementById("chkTts");
+    const chkHeard = document.getElementById("chkHeard");
     const txtIn = document.getElementById("txtIn");
     const btnSend = document.getElementById("btnSend");
     const orbEl = document.getElementById("orb");
@@ -691,6 +715,7 @@
     let bargeFrames = 0, playbackStartedAt = 0, audioChunksPlayed = 0;
     let isAssistantPlaying = false;
     let speakVizTimer = null;
+    const heardBubbles = new Map(); // turn_id -> { metaEl, textEl }
 
     function patienceDefaults() {
       const p = selPatience ? selPatience.value : "balanced";
@@ -714,6 +739,45 @@
       d.className = "msg " + cls;
       d.textContent = text;
       logEl.appendChild(d);
+      logEl.scrollTop = logEl.scrollHeight;
+      return d;
+    }
+
+    function formatHeardMeta(m) {
+      const parts = ["Heard (Gemma 4 E4B)"];
+      if (typeof m.duration_s === "number") parts.push(`${m.duration_s.toFixed(1)}s`);
+      if (typeof m.audio_tokens === "number" && m.audio_tokens > 0) parts.push(`${m.audio_tokens} audio tok`);
+      if (typeof m.rms_db === "number" && isFinite(m.rms_db)) parts.push(`${Math.round(m.rms_db)} dB`);
+      if (typeof m.eot_prob === "number") parts.push(`EoT ${Math.round(m.eot_prob * 100)}%`);
+      if (typeof m.latency_ms === "number" && m.latency_ms > 0) parts.push(`${Math.round(m.latency_ms)} ms`);
+      return parts.join(" · ");
+    }
+
+    function upsertHeardBubble(m, isFinal) {
+      if (emptyState && emptyState.parentNode) emptyState.remove();
+      const tid = m.turn_id || ("u_" + Date.now());
+      let entry = heardBubbles.get(tid);
+      if (!entry) {
+        const d = document.createElement("div");
+        d.className = "msg heard";
+        const metaEl = document.createElement("div");
+        metaEl.className = "heard-meta";
+        const textEl = document.createElement("div");
+        textEl.className = "heard-text";
+        d.appendChild(metaEl);
+        d.appendChild(textEl);
+        logEl.appendChild(d);
+        entry = { metaEl, textEl };
+        heardBubbles.set(tid, entry);
+      }
+      entry.metaEl.textContent = formatHeardMeta(m);
+      if (isFinal) {
+        entry.textEl.className = "heard-text";
+        entry.textEl.textContent = m.text || "[inaudible]";
+      } else {
+        entry.textEl.className = "heard-text pending";
+        entry.textEl.textContent = m.transcribing ? "Transcribing what Gemma 4 heard…" : "Voice clip sent to Gemma 4 audio encoder";
+      }
       logEl.scrollTop = logEl.scrollHeight;
     }
 
@@ -1029,7 +1093,7 @@
         setPill(statusEl, "Connected", "ok");
         btnConn.textContent = "Disconnect";
         btnConn.className = "stop";
-        ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked }));
+        ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked, show_heard: chkHeard ? chkHeard.checked : true }));
         try {
           const ok = await startMicCapture();
           if (ok) {
@@ -1062,10 +1126,20 @@
         } else if (m.type === "config_ack") {
           renderWorldModelRules(m.world_model_rules || []);
           addLog("sys", `Switched to ${m.profile} · lang=${m.lang} · ${(m.tools || []).length} tools`);
+        } else if (m.type === "user_audio_meta") {
+          upsertHeardBubble(m, false);
+        } else if (m.type === "user_heard") {
+          upsertHeardBubble(m, true);
         } else if (m.type === "tool_dispatch") {
-          addLog("tool", `Tool → ${(m.tools || []).join(", ")}`);
+          const calls = Array.isArray(m.calls) && m.calls.length ? m.calls : (m.tools || []).map(n => ({ name: n, args: {} }));
+          const desc = calls.map(c => {
+            const label = c.redirected_from ? `${c.redirected_from} ↪ ${c.name}` : (c.name || "tool");
+            const argStr = c.args && Object.keys(c.args).length ? `(${JSON.stringify(c.args)})` : "";
+            return `${label}${argStr}`;
+          }).join(", ");
+          addLog("tool", `Tool → ${desc}`);
         } else if (m.type === "tool_result") {
-          addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 160)}`);
+          addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 260)}`);
         } else if (m.type === "eot_decision") {
           pauseCheckInFlight = false;
           const pct = typeof m.prob_complete === "number" ? Math.round(m.prob_complete * 100) : null;
@@ -1167,10 +1241,15 @@
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "reset" }));
     };
     selLang.onchange = chkTts.onchange = () => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked, show_heard: chkHeard ? chkHeard.checked : true }));
     };
+    if (chkHeard) {
+      chkHeard.onchange = () => {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked, show_heard: chkHeard.checked }));
+      };
+    }
     selProfile.onchange = () => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", profile: selProfile.value, lang: selLang.value, tts: chkTts.checked }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", profile: selProfile.value, lang: selLang.value, tts: chkTts.checked, show_heard: chkHeard ? chkHeard.checked : true }));
     };
     btnSend.onclick = () => {
       const t = txtIn.value;

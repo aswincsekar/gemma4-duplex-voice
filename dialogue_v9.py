@@ -262,8 +262,8 @@ Speak concisely (1-2 natural spoken sentences) in the EXACT language the user sp
 - Tamil speech -> warm colloquial Tamil script (தமிழ்).
 Never use markdown, bullets, asterisks, or emojis. Never start with "The current <Title> of <Place> is..." and never repeat the user's question back. Only mention `previous_only_if_asked` when asked who came before.
 
-Tools (always clear English args; emit all `<TOOL ... />` tags FIRST, then at most ONE short varied hold cue at the end; NEVER emit `<TOOL>` when replying to `[TOOL_RESULT]`):
-- `world_fact`: {"query": "..."} — live officeholders, CEOs, geography, history.
+Tools (ALWAYS pass valid JSON inside `args='{...}'` with clear English keys; emit all `<TOOL ... />` tags FIRST, then at most ONE short varied hold cue at the end; NEVER emit `<TOOL>` when replying to `[TOOL_RESULT]`):
+- `world_fact`: {"query": "..."} — ALWAYS call this for ANY current Chief Minister, Prime Minister, President, Governor, CEO, officeholder, or live fact; NEVER guess a leader from memory (and if a tool returns an error, say you couldn't verify it rather than guessing an outdated name).
 - `check_weather`: {"location": "..."} — live weather & forecast.
 - `latest_news`: {"topic": "..."} — today's headlines.
 - `get_time`: {"timezone": "..."} — live world clock.

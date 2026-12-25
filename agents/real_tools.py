@@ -284,7 +284,9 @@ def tool_check_weather_live(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Live weather via Open-Meteo (geocoding + current & daily forecast, zero API key, graceful offline fallback)."""
-    raw_loc = str(args.get("route", args.get("city", args.get("location", "")))).strip()
+    raw_loc = str(
+        args.get("route", args.get("city", args.get("location", args.get("raw", args.get("value", "")))))
+    ).strip()
     if not raw_loc:
         return {"error": "No city or location provided."}
 
@@ -1152,7 +1154,18 @@ def tool_web_search(
 ) -> Dict[str, Any]:
     """Live factual web search: real search APIs (Brave/Tavily/Serper/OpenAI Responses) with Wikidata+Wikipedia+News fallback."""
     _load_dotenv_once()
-    query = str(args.get("query", args.get("topic", ""))).strip()
+    query = str(
+        args.get(
+            "query",
+            args.get(
+                "q",
+                args.get(
+                    "search_query",
+                    args.get("topic", args.get("question", args.get("raw", args.get("value", args.get("text", ""))))),
+                ),
+            ),
+        )
+    ).strip()
     if not query:
         return {"error": "No search query provided."}
     if progress_cb:
@@ -1305,7 +1318,7 @@ def tool_wiki_summary(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Fetch a concise Wikipedia summary for a topic, place, or person."""
-    topic = str(args.get("topic", args.get("query", ""))).strip()
+    topic = str(args.get("topic", args.get("query", args.get("raw", args.get("value", ""))))).strip()
     if not topic:
         return {"error": "No topic provided."}
     if progress_cb:
@@ -1483,7 +1496,7 @@ def tool_latest_news(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Fetch live breaking news & top headlines on any topic (zero API key, ~300-600 ms)."""
-    topic = str(args.get("topic", args.get("query", ""))).strip()
+    topic = str(args.get("topic", args.get("query", args.get("raw", args.get("value", ""))))).strip()
     if progress_cb:
         progress_cb(f"checking live news for {topic or 'top headlines'}")
     if cancel_event.is_set():
@@ -1698,7 +1711,18 @@ def tool_world_fact(
     science, geography, history, and biographies in ~200-500 ms over pre-warmed keep-alive sockets,
     with automatic fallback to `tool_web_search` if Wikipedia/Wikidata miss.
     """
-    query = str(args.get("query", args.get("topic", args.get("question", "")))).strip()
+    query = str(
+        args.get(
+            "query",
+            args.get(
+                "q",
+                args.get(
+                    "search_query",
+                    args.get("topic", args.get("question", args.get("raw", args.get("value", args.get("text", ""))))),
+                ),
+            ),
+        )
+    ).strip()
     if not query:
         return {"error": "No query provided."}
     if cancel_event.is_set():
@@ -1922,7 +1946,7 @@ def tool_get_time(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Return exact current local time and date for any city or timezone (or the Mac's own local timezone)."""
-    loc = str(args.get("city", args.get("timezone", args.get("location", "")))).strip()
+    loc = str(args.get("city", args.get("timezone", args.get("location", args.get("raw", args.get("value", "")))))).strip()
     if loc.lower() in _LOCAL_TIME_ALIASES:
         now = datetime.datetime.now().astimezone()
         return {
@@ -1986,7 +2010,7 @@ def tool_calculate(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Evaluate a mathematical expression safely (arithmetic, percentages, margins, rates per mile)."""
-    expr = str(args.get("expression", args.get("expr", ""))).strip()
+    expr = str(args.get("expression", args.get("expr", args.get("raw", args.get("value", ""))))).strip()
     if not expr:
         return {"error": "No math expression provided."}
     clean = expr.replace(",", "").replace("$", "").replace("%", "/100").replace("^", "**")

@@ -57,6 +57,16 @@ class Gemma4MlxSession:
 
         return self.engine._executor.submit(_probe).result()
 
+    def transcribe_audio(self, pcm_16k: np.ndarray, *, max_tokens: int = 48) -> Dict[str, Any]:
+        """Run zero-weight Gemma 4 E4B detached ASR probe ('what the model heard') on MLX thread."""
+        wav = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+
+        def _transcribe() -> Dict[str, Any]:
+            assert self.engine._eng is not None
+            return self.engine._eng.transcribe_audio_clip(wav, max_tokens=max_tokens)
+
+        return self.engine._executor.submit(_transcribe).result()
+
     def stream_audio_turn(
         self,
         pcm_16k: np.ndarray,
@@ -235,9 +245,10 @@ class Gemma4MlxVoiceEngine:
                 mlx_lock=SHARED_MLX_LOCK,
             )
             eot_ms = self._eng.init_eot_probe()
+            asr_ms = self._eng.init_asr_probe()
             dt = time.monotonic() - t0
             print(
-                f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s (EoT probe={eot_ms:.0f}ms) | "
+                f"[MlxServerEngine] Gemma 4 E4B MLX ready in {dt:.1f}s (EoT={eot_ms:.0f}ms, ASR={asr_ms:.0f}ms) | "
                 f"model={mid} | adapter={resolved_adapter or 'none'}",
                 flush=True,
             )

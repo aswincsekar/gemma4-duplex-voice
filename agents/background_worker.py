@@ -960,6 +960,7 @@ class AsyncTaskManager:
                 }
                 print(f"  [Meta-Tool] Rejected unknown tool {target!r}", flush=True)
                 return err, False
+            params = normalize_tool_args(target, params)
             replace = bool(args.get("replace_active", False))
             self.execute(target, params, replace_active=replace)
             return None, True
@@ -990,6 +991,7 @@ class AsyncTaskManager:
                     sub = orig_name.replace(".", " ").replace("_", " ").strip()
                     if sub.lower().startswith("git "):
                         params = {"command": sub}
+                params = normalize_tool_args(direct_target, params)
                 self.execute(direct_target, params, replace_active=replace)
                 return None, True
             action_phrase = orig_name.replace("_", " ").strip() or "that action"
@@ -1424,6 +1426,85 @@ _THOUGHT_RE = re.compile(
 )
 _NAME_RE = re.compile(r'name\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 _ARGS_RE = re.compile(r"args\s*=\s*(?:'([^']*)'|\"([^\"]*)\")", re.IGNORECASE)
+_EXTRA_ATTR_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:'([^']*)'|\"([^\"]*)\")")
+
+_CANONICAL_TOOL_ARG_KEY: Dict[str, str] = {
+    "web_search": "query",
+    "world_fact": "query",
+    "tool_search": "query",
+    "get_tools": "query",
+    "search_files": "query",
+    "background_lookup": "query",
+    "wiki_summary": "topic",
+    "latest_news": "topic",
+    "deep_research": "topic",
+    "check_weather": "location",
+    "get_time": "city",
+    "calculate": "expression",
+    "escalate": "question",
+    "escalate_human": "summary",
+    "save_note": "note",
+    "remember_fact": "fact",
+    "run_bash": "command",
+}
+_GENERIC_SINGLE_ARG_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "query": ("raw", "value", "q", "search_query", "topic", "question", "text", "term", "entity"),
+    "topic": ("raw", "value", "query", "q", "subject", "text"),
+    "location": ("raw", "value", "city", "route", "place", "query"),
+    "city": ("raw", "value", "timezone", "location", "place", "query"),
+    "expression": ("raw", "value", "expr", "math", "query"),
+    "question": ("raw", "value", "query", "topic", "text"),
+    "summary": ("raw", "value", "reason", "message", "text"),
+    "note": ("raw", "value", "text", "content", "message"),
+    "fact": ("raw", "value", "text", "content"),
+    "command": ("raw", "value", "cmd"),
+}
+
+
+def normalize_tool_args(tool_name: str, args: Any) -> Dict[str, Any]:
+    """Normalize malformed/bare-string tool arguments into each tool's canonical parameter key.
+
+    Handles cases where the LLM emits `<TOOL name="web_search" args="capital of Maharashtra" />`
+    (parsed as `{"raw": "..."}`), uses synonym keys (`q`, `search_query`, `value`), or wraps
+    arguments in `{"params": {...}}`.
+    """
+    tname = str(tool_name or "").strip().lower()
+    if isinstance(args, dict):
+        out = dict(args)
+    elif args is None:
+        out = {}
+    else:
+        out = {"raw": str(args).strip()}
+
+    # Unwrap accidental single-level {"params": {...}} on direct tool calls
+    if tname not in ("execute", "tool_execute") and isinstance(out.get("params"), dict) and len(out) <= 2:
+        inner = dict(out["params"])
+        for k, v in out.items():
+            if k != "params" and k not in inner:
+                inner[k] = v
+        out = inner
+
+    canon = _CANONICAL_TOOL_ARG_KEY.get(tname)
+    if canon and not str(out.get(canon, "")).strip():
+        aliases = _GENERIC_SINGLE_ARG_ALIASES.get(canon, ("raw", "value"))
+        for alias in aliases:
+            val = out.get(alias)
+            if val is not None and str(val).strip():
+                out[canon] = str(val).strip()
+                if alias in ("raw", "value"):
+                    out.pop(alias, None)
+                break
+        else:
+            # Last resort for search/fact tools: join non-empty string values if only unknown keys exist
+            if canon in ("query", "topic", "question"):
+                vals = [
+                    str(v).strip()
+                    for k, v in out.items()
+                    if k not in ("replace_active", "force_refresh") and isinstance(v, str) and v.strip()
+                ]
+                if vals:
+                    out[canon] = " ".join(vals)
+    return out
 
 
 class ToolAwareClauseParser:
@@ -1526,6 +1607,17 @@ class ToolAwareClauseParser:
                 raw_args = (args_m.group(1) or args_m.group(2) or "").strip()
 
         parsed_args = ToolAwareClauseParser._parse_lenient_json(raw_args) if raw_args else {}
+        if not parsed_args:
+            # Also support XML-attribute style e.g. <TOOL name="web_search" query="..." />
+            for m_attr in _EXTRA_ATTR_RE.finditer(attrs):
+                ak = str(m_attr.group(1) or "").strip()
+                av = (m_attr.group(2) if m_attr.group(2) is not None else m_attr.group(3) or "").strip()
+                if ak.lower() not in ("name", "args", "params") and av:
+                    parsed_args[ak] = av
+        if tool_name not in ("execute", "tool_execute"):
+            parsed_args = normalize_tool_args(tool_name, parsed_args)
+        elif isinstance(parsed_args.get("params"), dict) and parsed_args.get("name"):
+            parsed_args["params"] = normalize_tool_args(str(parsed_args["name"]), parsed_args["params"])
         return {"action": tag, "name": tool_name, "args": parsed_args}
 
     def feed(self, piece: str) -> Tuple[List[str], List[Dict[str, Any]]]:

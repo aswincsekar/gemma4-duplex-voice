@@ -26,6 +26,7 @@ import base64
 from contextlib import asynccontextmanager
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -56,6 +57,7 @@ from agents.symbolic_world_model import (
 from agents.background_worker import (
     ToolAwareClauseParser,
     build_default_task_manager,
+    normalize_tool_args,
 )
 from agents.bg_orchestrator import (
     BackgroundAgentOrchestrator,
@@ -525,6 +527,7 @@ def _dispatch_cmds_cloud(
     world_model: Optional[SymbolicWorldModel] = None,
     session_state: Optional[SessionWorldState] = None,
     applied_rules_by_tool: Optional[Dict[str, List[str]]] = None,
+    dispatched_calls: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Tuple[str, Dict[str, Any]]], bool]:
     instant_meta: List[Tuple[str, Dict[str, Any]]] = []
     any_async = False
@@ -547,11 +550,11 @@ def _dispatch_cmds_cloud(
         if (is_direct_tool or is_wrapped_exec) and world_model is not None:
             if is_direct_tool:
                 t_name = cname
-                t_params = dict(cmd.get("args") or {}) if isinstance(cmd.get("args"), dict) else {}
+                t_params = normalize_tool_args(t_name, cmd.get("args") or {})
                 replace_flag = False
             else:
                 t_name = str(cmd["args"].get("name") or "").strip()
-                t_params = dict(cmd["args"].get("params") or {}) if isinstance(cmd["args"].get("params"), dict) else {}
+                t_params = normalize_tool_args(t_name, cmd["args"].get("params") or {})
                 replace_flag = bool(cmd["args"].get("replace_active", False))
 
             dec = world_model.verify_and_transform_tool_call(
@@ -560,15 +563,23 @@ def _dispatch_cmds_cloud(
                 session_state=session_state,
                 available_tools=avail_tools,
             )
+            dec_params = normalize_tool_args(dec.tool_name, dec.params)
             if dec.decision == "block" and dec.block_payload is not None:
                 instant_meta.append((t_name, dec.block_payload))
+                if dispatched_calls is not None:
+                    dispatched_calls.append({"name": t_name, "args": t_params, "blocked": True})
                 continue
             if dec.matched_rule_ids and applied_rules_by_tool is not None:
                 applied_rules_by_tool[dec.tool_name] = list(dec.matched_rule_ids)
+            if dispatched_calls is not None:
+                call_info: Dict[str, Any] = {"name": dec.tool_name, "args": dec_params}
+                if dec.tool_name != t_name:
+                    call_info["redirected_from"] = t_name
+                dispatched_calls.append(call_info)
             wrapped = {
                 "action": "TOOL",
                 "name": "tool_execute",
-                "args": {"name": dec.tool_name, "params": dec.params, "replace_active": replace_flag},
+                "args": {"name": dec.tool_name, "params": dec_params, "replace_active": replace_flag},
             }
             sync_r, is_async = task_mgr.handle_meta_command(wrapped)
             if is_async:
@@ -578,13 +589,18 @@ def _dispatch_cmds_cloud(
             continue
 
         if is_direct_tool:
+            norm_p = normalize_tool_args(cname, cmd.get("args") or {})
+            if dispatched_calls is not None:
+                dispatched_calls.append({"name": cname, "args": norm_p})
             wrapped = {
                 "action": "TOOL",
                 "name": "tool_execute",
-                "args": {"name": cname, "params": cmd.get("args", {}), "replace_active": False},
+                "args": {"name": cname, "params": norm_p, "replace_active": False},
             }
             sync_r, is_async = task_mgr.handle_meta_command(wrapped)
         else:
+            if dispatched_calls is not None:
+                dispatched_calls.append({"name": cname or act, "args": cmd.get("args", {})})
             sync_r, is_async = task_mgr.handle_meta_command(cmd)
         if is_async:
             any_async = True
@@ -612,6 +628,9 @@ async def ws_voice(ws: WebSocket) -> None:
     applied_rules_by_tool: Dict[str, List[str]] = {}
     session_lang = "auto"
     tts_enabled = bool(bundle.default_tts and getattr(STATE.tts, "backend", "none") != "none")
+    show_heard = True
+    last_eot_prob: Optional[float] = None
+    turn_counter = 0
     result_q: asyncio.Queue[Tuple[str, str, Dict[str, Any]]] = asyncio.Queue()
 
     def _on_tool_done(tid: str, name: str, payload: Dict[str, Any]) -> None:
@@ -723,9 +742,65 @@ async def ws_voice(ws: WebSocket) -> None:
             if not cancel_ev.is_set():
                 await ws.send_bytes(b)
 
+    async def _emit_user_heard_async(
+        turn_id: str,
+        wav_pcm: np.ndarray,
+        eot_prob: Optional[float],
+    ) -> None:
+        if not hasattr(session, "transcribe_audio"):
+            return
+        try:
+            heard = await loop.run_in_executor(None, session.transcribe_audio, wav_pcm)
+            if not isinstance(heard, dict):
+                return
+            txt = str(heard.get("text") or "").strip()
+            print(
+                f"  [Gemma4 Heard] ({turn_id}) {txt!r} "
+                f"({heard.get('duration_s', 0)}s, {heard.get('audio_tokens', 0)} audio tok, {heard.get('latency_ms', 0)}ms)",
+                flush=True,
+            )
+            await ws.send_json(
+                {
+                    "type": "user_heard",
+                    "turn_id": turn_id,
+                    "text": txt,
+                    "duration_s": heard.get("duration_s", 0.0),
+                    "audio_tokens": heard.get("audio_tokens", 0),
+                    "rms_db": heard.get("rms_db", -60.0),
+                    "eot_prob": round(eot_prob, 3) if eot_prob is not None else None,
+                    "latency_ms": heard.get("latency_ms", 0.0),
+                }
+            )
+        except Exception as exc:
+            print(f"  [Gemma4 Heard] probe skipped ({exc})", flush=True)
+
     async def _run_turn(audio_pcm: Optional[np.ndarray] = None, text_in: Optional[str] = None) -> None:
+        nonlocal turn_counter, last_eot_prob
         cancel_ev.clear()
         ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
+
+        turn_id: Optional[str] = None
+        turn_eot_prob: Optional[float] = None
+        if audio_pcm is not None:
+            turn_counter += 1
+            turn_id = f"u{turn_counter}"
+            turn_eot_prob = last_eot_prob
+            last_eot_prob = None
+            dur_s = round(float(audio_pcm.size) / 16000.0, 2)
+            est_toks = max(1, int(round(dur_s * 25.0)))
+            rms = float(np.sqrt(np.mean(audio_pcm.astype(np.float64) ** 2) + 1e-12)) if audio_pcm.size else 0.0
+            rms_db = round(float(20.0 * math.log10(max(rms, 1e-6))), 1)
+            await ws.send_json(
+                {
+                    "type": "user_audio_meta",
+                    "turn_id": turn_id,
+                    "duration_s": dur_s,
+                    "audio_tokens": est_toks,
+                    "rms_db": rms_db,
+                    "eot_prob": round(turn_eot_prob, 3) if turn_eot_prob is not None else None,
+                    "transcribing": bool(show_heard and hasattr(session, "transcribe_audio")),
+                }
+            )
 
         def _gen_worker() -> None:
             try:
@@ -754,17 +829,20 @@ async def ws_voice(ws: WebSocket) -> None:
                             clauses, cmds = parser.feed(step.text_piece)
                             if cmds:
                                 all_cmds.extend(cmds)
+                                calls_out: List[Dict[str, Any]] = []
                                 m_res, did_a = _dispatch_cmds_cloud(
                                     cmds,
                                     task_mgr,
                                     world_model=wm,
                                     session_state=session_state,
                                     applied_rules_by_tool=applied_rules_by_tool,
+                                    dispatched_calls=calls_out,
                                 )
                                 hop_meta.extend(m_res)
                                 hop_async = hop_async or did_a
                                 loop.call_soon_threadsafe(
-                                    ev_q.put_nowait, ("tool_dispatch", [c.get("name") for c in cmds])
+                                    ev_q.put_nowait,
+                                    ("tool_dispatch", calls_out or [{"name": c.get("name"), "args": c.get("args", {})} for c in cmds]),
                                 )
                             for c in clauses:
                                 if hop_async and len(c.split()) <= 6:
@@ -780,16 +858,21 @@ async def ws_voice(ws: WebSocket) -> None:
                     cl_f, cm_f = parser.flush()
                     if cm_f:
                         all_cmds.extend(cm_f)
+                        calls_out_f: List[Dict[str, Any]] = []
                         m_res, did_a = _dispatch_cmds_cloud(
                             cm_f,
                             task_mgr,
                             world_model=wm,
                             session_state=session_state,
                             applied_rules_by_tool=applied_rules_by_tool,
+                            dispatched_calls=calls_out_f,
                         )
                         hop_meta.extend(m_res)
                         hop_async = hop_async or did_a
-                        loop.call_soon_threadsafe(ev_q.put_nowait, ("tool_dispatch", [c.get("name") for c in cm_f]))
+                        loop.call_soon_threadsafe(
+                            ev_q.put_nowait,
+                            ("tool_dispatch", calls_out_f or [{"name": c.get("name"), "args": c.get("args", {})} for c in cm_f]),
+                        )
                     for c in cl_f:
                         if hop_async and len(c.split()) <= 6:
                             if emitted_hold:
@@ -818,7 +901,9 @@ async def ws_voice(ws: WebSocket) -> None:
         while True:
             kind, payload = await ev_q.get()
             if kind == "tool_dispatch":
-                await ws.send_json({"type": "tool_dispatch", "tools": payload})
+                calls = payload if isinstance(payload, list) else []
+                tool_names = [str(c.get("name") or "") if isinstance(c, dict) else str(c) for c in calls]
+                await ws.send_json({"type": "tool_dispatch", "tools": tool_names, "calls": calls})
             elif kind == "clause":
                 cl_txt, st_meta = payload
                 await _speak_and_send(cl_txt, st_meta)
@@ -844,6 +929,14 @@ async def ws_voice(ws: WebSocket) -> None:
                         "speculative": payload["stats"].get("speculative"),
                     }
                 )
+                if (
+                    audio_pcm is not None
+                    and turn_id is not None
+                    and show_heard
+                    and not cancel_ev.is_set()
+                    and hasattr(session, "transcribe_audio")
+                ):
+                    asyncio.create_task(_emit_user_heard_async(turn_id, audio_pcm.copy(), turn_eot_prob))
                 break
             elif kind == "error":
                 await ws.send_json({"type": "error", "message": payload})
@@ -1027,6 +1120,7 @@ async def ws_voice(ws: WebSocket) -> None:
                             }
                         )
                     elif dec.action == "COMMIT":
+                        last_eot_prob = dec.prob_complete
                         await ws.send_json(
                             {
                                 "type": "eot_decision",
@@ -1063,6 +1157,8 @@ async def ws_voice(ws: WebSocket) -> None:
                 elif mtype == "config":
                     if "tts" in data:
                         tts_enabled = bool(data["tts"]) and (getattr(STATE.tts, "backend", "none") != "none")
+                    if "show_heard" in data:
+                        show_heard = bool(data["show_heard"])
                     if "lang" in data:
                         session_lang = str(data["lang"])
                     cfg_req = data.get("config_path") or data.get("profile")

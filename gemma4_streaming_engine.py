@@ -950,6 +950,10 @@ class StreamingGemma4VoiceEngine:
         self._eot_probe_snap: Optional[List[Dict[str, Any]]] = None
         self._eot_label_ids: Optional[Dict[str, int]] = None
 
+        # v14.3: Detached frozen-KV verbatim "what Gemma 4 heard" ASR probe (0 extra weights)
+        self._asr_probe_cache: Optional[List[Any]] = None
+        self._asr_probe_snap: Optional[List[Dict[str, Any]]] = None
+
         # Persistent KV cache (only 24 primary layers! Layers 24..41 share KV from <24)
         self.first_kv_shared_idx = int(self.text_model.first_kv_shared_layer_idx)  # 24
         self.cache: List[Any] = self._make_cache()
@@ -1353,6 +1357,128 @@ class StreamingGemma4VoiceEngine:
             "prob_complete": p_c,
             "prob_wait": p_w,
             "latency_ms": (time.monotonic() - t0) * 1000.0,
+        }
+
+    # ── v14.3 Zero-Weight Detached "What Gemma 4 Heard" Verbatim Transcript Probe ──
+
+    _ASR_PROBE_PROMPT = (
+        "Transcribe the exact words spoken in the user's audio verbatim in the original language. "
+        "Output ONLY the spoken words with no quotes, no labels, and no commentary. "
+        "If there is only silence or noise with no intelligible speech, output [inaudible]."
+    )
+
+    def init_asr_probe(self) -> float:
+        """Pre-prefill the detached verbatim transcription probe into a tiny scratch KV cache."""
+        t0 = time.monotonic()
+        if self._overlap_audio_encoder is None:
+            self._overlap_audio_encoder = StreamingGemma4AudioEncoder(
+                self.model, self.processor.feature_extractor
+            )
+        probe_cache = self._make_cache()
+        sys_text = f"<bos><|turn>system\n{self._ASR_PROBE_PROMPT}<turn|>\n<|turn>user\n"
+        sys_ids = self.tokenizer.encode(sys_text, add_special_tokens=False) + [self.boa_id]
+        self.prefill_text_ids_fast(sys_ids, target_cache=probe_cache)
+        self._asr_probe_snap = clone_kv_caches(probe_cache)
+        self._asr_probe_cache = probe_cache
+        if self._overlap_close_ids is None:
+            self._overlap_close_ids = list(self._user_audio_close_ids)
+        return (time.monotonic() - t0) * 1000.0
+
+    def transcribe_audio_clip(
+        self,
+        pcm_16k: np.ndarray,
+        *,
+        max_tokens: int = 48,
+    ) -> Dict[str, Any]:
+        """Transcribe a 16 kHz user audio clip using Gemma 4 E4B's own USM Conformer + LM.
+
+        Runs on a detached scratch KV cache (`0 MB` extra weights, never touches the live
+        conversation KV cache) so the UI can display exactly what Gemma 4 heard alongside
+        audio-encoder token count and loudness telemetry.
+        """
+        t0 = time.monotonic()
+        if self._asr_probe_snap is None or self._asr_probe_cache is None:
+            self.init_asr_probe()
+        assert self._overlap_audio_encoder is not None
+        assert self._asr_probe_cache is not None
+        assert self._asr_probe_snap is not None
+        assert self._overlap_close_ids is not None
+
+        pcm = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+        duration_s = float(pcm.size) / float(MIC_SR)
+        rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2) + 1e-12)) if pcm.size else 0.0
+        rms_db = float(20.0 * math.log10(max(rms, 1e-6)))
+        peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
+        if pcm.size < int(0.10 * MIC_SR) or peak < 0.004:
+            return {
+                "text": "[inaudible]",
+                "duration_s": round(duration_s, 2),
+                "audio_tokens": 0,
+                "rms_db": round(rms_db, 1),
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            }
+
+        max_samples = int(12.0 * MIC_SR)
+        if pcm.size > max_samples:
+            pcm = pcm[-max_samples:]
+        pcm = np.clip(pcm * min(5.0, 0.35 / peak), -1.0, 1.0).astype(np.float32)
+
+        restore_kv_caches(self._asr_probe_cache, self._asr_probe_snap)
+        self._overlap_audio_encoder.reset()
+        with self._mlx_lock:
+            emb1 = self._overlap_audio_encoder.push_pcm(pcm, min_tokens=1)
+            emb2 = self._overlap_audio_encoder.flush()
+            parts = [e for e in (emb1, emb2) if e is not None and e.shape[1] > 0]
+            if not parts:
+                return {
+                    "text": "[inaudible]",
+                    "duration_s": round(duration_s, 2),
+                    "audio_tokens": 0,
+                    "rms_db": round(rms_db, 1),
+                    "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                }
+            audio_emb = mx.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+            n_audio_tok = int(audio_emb.shape[1])
+
+        self.prefill_audio_embeds_fast(audio_emb, target_cache=self._asr_probe_cache)
+        close_ids = self._overlap_close_ids
+        if len(close_ids) > 1:
+            self.prefill_text_ids_fast(close_ids[:-1], target_cache=self._asr_probe_cache)
+        cur_logits, _ = self._run_full_and_logits(
+            input_ids=mx.array([[close_ids[-1]]], dtype=mx.int32),
+            logits_to_keep=1,
+            target_cache=self._asr_probe_cache,
+        )
+
+        visible_ids: List[int] = []
+        in_thought = False
+        for step_idx in range(max(4, int(max_tokens))):
+            with self._mlx_lock:
+                tok_id = self._sample_token(cur_logits, 0.0, 1.0)
+            if tok_id in self.eos_ids:
+                break
+            if tok_id == self.soc_id:
+                in_thought = True
+            elif tok_id == self.eoc_id:
+                in_thought = False
+            elif not in_thought:
+                visible_ids.append(tok_id)
+            if step_idx + 1 >= int(max_tokens):
+                break
+            cur_logits, _ = self._run_full_and_logits(
+                input_ids=mx.array([[tok_id]], dtype=mx.int32),
+                logits_to_keep=1,
+                target_cache=self._asr_probe_cache,
+            )
+
+        transcript = self.tokenizer.decode(visible_ids, skip_special_tokens=True).strip()
+        transcript = " ".join(transcript.split()).strip("\"'")
+        return {
+            "text": transcript or "[inaudible]",
+            "duration_s": round(duration_s, 2),
+            "audio_tokens": n_audio_tok,
+            "rms_db": round(rms_db, 1),
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
         }
 
     def set_system_prompt(self, system_prompt: str) -> float:
