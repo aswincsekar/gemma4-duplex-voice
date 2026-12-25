@@ -578,6 +578,7 @@
     <div class="controls">
       <button id="btnConn">Connect &amp; Start Mic</button>
       <button id="btnBarge" class="sec">Barge-In / Stop</button>
+      <button id="btnTestAudio" class="sec" title="Play a short chime to verify browser speaker output">Test Audio</button>
       <select id="selProfile" title="Switch active tool profile">
         <option value="assistant">Profile: Assistant</option>
         <option value="logistics">Profile: Logistics</option>
@@ -623,6 +624,7 @@
     const badgeTts = document.getElementById("badgeTts");
     const btnConn = document.getElementById("btnConn");
     const btnBarge = document.getElementById("btnBarge");
+    const btnTestAudio = document.getElementById("btnTestAudio");
     const btnReset = document.getElementById("btnReset");
     const selProfile = document.getElementById("selProfile");
     const selLang = document.getElementById("selLang");
@@ -675,9 +677,10 @@
       originBanner.classList.add("show");
     }
 
-    let ws = null, audioCtx = null, masterGain = null, mediaStream = null, micNode = null;
-    let activeSources = new Set();
+    let ws = null, audioCtx = null, mediaStream = null, micNode = null;
+    let activeSources = new Set(); // Set<{ src: AudioBufferSourceNode, gain: GainNode }>
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
+    let bargeFrames = 0, playbackStartedAt = 0, audioChunksPlayed = 0;
     let isAssistantPlaying = false;
     let speakVizTimer = null;
 
@@ -726,9 +729,6 @@
     async function ensureAudioContext() {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        masterGain = audioCtx.createGain();
-        masterGain.gain.value = 1.0;
-        masterGain.connect(audioCtx.destination);
       }
       if (audioCtx.state === "suspended") {
         await audioCtx.resume();
@@ -737,48 +737,83 @@
     }
 
     function stopAllPlayback() {
-      if (!audioCtx || !masterGain) return;
+      if (!audioCtx) return;
       const now = audioCtx.currentTime;
-      try {
-        masterGain.gain.cancelScheduledValues(now);
-        masterGain.gain.setValueAtTime(masterGain.gain.value, now);
-        masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.015);
-      } catch (_) {}
       const toStop = Array.from(activeSources);
       activeSources.clear();
-      setTimeout(() => {
-        for (const s of toStop) {
-          try { s.stop(); s.disconnect(); } catch (_) {}
+      // Fade out ONLY each currently-playing source's own GainNode (never mutes future playback!)
+      for (const item of toStop) {
+        try {
+          item.gain.gain.cancelScheduledValues(now);
+          item.gain.gain.setValueAtTime(item.gain.gain.value, now);
+          item.gain.gain.linearRampToValueAtTime(0.0001, now + 0.015);
+          item.src.stop(now + 0.02);
+        } catch (_) {
+          try { item.src.stop(); } catch (__) {}
         }
-        if (audioCtx && masterGain) {
-          masterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
-        }
-      }, 18);
+      }
       playQueueTime = 0;
       isAssistantPlaying = false;
+      bargeFrames = 0;
+    }
+
+    async function playTestChime() {
+      await ensureAudioContext();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.14);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+      osc.connect(g);
+      g.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.30);
+      addLog("sys", `Played test chime (${audioCtx.state}, ${audioCtx.sampleRate} Hz)`);
     }
 
     function playPcm24k(arrayBuffer) {
-      if (!audioCtx || !masterGain) return;
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
       if (audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
       }
-      const pcm = new Float32Array(arrayBuffer);
-      if (!pcm.length) return;
+      const byteLen = arrayBuffer.byteLength - (arrayBuffer.byteLength % 4);
+      if (byteLen < 4) return;
+      const pcm = new Float32Array(arrayBuffer, 0, byteLen / 4);
       const buf = audioCtx.createBuffer(1, pcm.length, 24000);
       buf.copyToChannel(pcm, 0);
+
       const src = audioCtx.createBufferSource();
+      const gain = audioCtx.createGain();
+      gain.gain.value = 1.0;
       src.buffer = buf;
-      src.connect(masterGain);
+      src.connect(gain);
+      gain.connect(audioCtx.destination);
+
       const now = audioCtx.currentTime;
-      if (playQueueTime < now + 0.01) playQueueTime = now + 0.015;
-      activeSources.add(src);
+      if (playQueueTime < now + 0.01) playQueueTime = now + 0.02;
+      const item = { src, gain };
+      activeSources.add(item);
+      if (!isAssistantPlaying) {
+        playbackStartedAt = performance.now();
+        bargeFrames = 0;
+      }
       isAssistantPlaying = true;
+      audioChunksPlayed += 1;
+      telAudio.textContent = `Playing (#${audioChunksPlayed})`;
       setVisualState("speaking", "Assistant speaking — talk anytime to barge in");
       src.onended = () => {
-        activeSources.delete(src);
+        activeSources.delete(item);
+        try { src.disconnect(); gain.disconnect(); } catch (_) {}
         if (activeSources.size === 0) {
           isAssistantPlaying = false;
+          bargeFrames = 0;
+          telAudio.textContent = `${Math.round(audioCtx.sampleRate / 1000)} kHz Live`;
           if (ws && ws.readyState === 1) setVisualState("listening", "Listening hands-free...");
         }
       };
@@ -806,14 +841,30 @@
       const scale = 1.0 + Math.min(0.24, rms * 2.0);
       orbEl.style.transform = `scale(${scale.toFixed(3)})`;
 
-      const thresh = isAssistantPlaying ? 0.032 : 0.016;
-      const isVoice = rms > thresh;
-      if (isVoice) {
-        if (!speaking && isAssistantPlaying) {
-          stopAllPlayback();
-          ws.send(JSON.stringify({ type: "barge_in" }));
-          addLog("sys", "Interrupted playback (barge-in)");
+      // Require sustained voice (~140 ms / 6 frames) + 320 ms AEC settle grace during playback
+      // so speaker onset echo never self-triggers barge-in!
+      if (isAssistantPlaying) {
+        const elapsedMs = performance.now() - playbackStartedAt;
+        if (elapsedMs > 320 && rms > 0.055) {
+          bargeFrames++;
+          if (bargeFrames >= 6) {
+            stopAllPlayback();
+            ws.send(JSON.stringify({ type: "barge_in" }));
+            addLog("sys", "Interrupted playback (barge-in)");
+            speaking = true;
+            speechFrames = 1;
+            silenceFrames = 0;
+            const pcm16 = downsampleTo16k(inp, sampleRate);
+            ws.send(pcm16.buffer);
+          }
+        } else {
+          bargeFrames = Math.max(0, bargeFrames - 1);
         }
+        return;
+      }
+
+      const isVoice = rms > 0.016;
+      if (isVoice) {
         speaking = true;
         speechFrames++;
         silenceFrames = 0;
@@ -1022,6 +1073,7 @@
     }
 
     btnConn.onclick = start;
+    btnTestAudio.onclick = playTestChime;
     btnBarge.onclick = () => {
       stopAllPlayback();
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "barge_in" }));
