@@ -491,3 +491,120 @@ def test_assistant_memory_extractor_ignores_first_person_echoes(tmp_path: Path) 
     saved_loc = store.maybe_extract_from_assistant_reply("Got it, you're based in Austin.")
     assert "location=Austin" in saved_loc
     assert store.profile["location"] == "Austin"
+
+
+def test_swm_voice_taught_aliases_slot_carryover_and_local_corrections(tmp_path: Path) -> None:
+    """Verify v14.6 High-ROI SWM: voice-taught aliases, deictic slot carryover, and local zero-API learning."""
+    wm = SymbolicWorldModel(
+        profile="cloud_voice_assistant",
+        scope_id="user_aswin",
+        store_path=tmp_path / "swm_aswin.json",
+    )
+    sess = SessionWorldState(session_id="user_aswin")
+
+    # 1. Voice-taught home & unit rules (<1 ms, zero cloud API)
+    learned = wm.learn_from_user_utterance(
+        "Remember my home city is Chennai and always use Celsius.",
+        session_state=sess,
+    )
+    assert len(learned) == 2
+    assert sess.verified_slots["home_city"] == "Chennai"
+    assert sess.verified_slots["unit_pref"] == "Celsius"
+
+    # Deterministic pre-tool alias rewrite across check_weather AND get_time
+    d_wx = wm.verify_and_transform_tool_call("check_weather", {"location": "home"}, session_state=sess)
+    assert d_wx.decision == "rewrite"
+    assert d_wx.params["location"] == "Chennai"
+
+    d_tm = wm.verify_and_transform_tool_call("get_time", {"timezone": "home"}, session_state=sess)
+    assert d_tm.decision == "rewrite"
+    assert d_tm.params["timezone"] == "Chennai"
+
+    # 2. Cross-turn SessionWorldState slot carryover ("there" -> last_location / last_region)
+    wm.observe_tool_result(
+        "check_weather",
+        {"location": "Pune, Maharashtra, India", "temperature": "29°C"},
+        session_state=sess,
+    )
+    assert sess.verified_slots["last_location"] == "Pune"
+    assert sess.verified_slots["last_region"] == "Maharashtra"
+
+    d_there_tm = wm.verify_and_transform_tool_call("get_time", {"timezone": "there"}, session_state=sess)
+    assert d_there_tm.decision == "rewrite"
+    assert d_there_tm.params["timezone"] == "Pune"
+    assert "SWM-SLOT-CARRYOVER" in d_there_tm.matched_rule_ids
+
+    d_there_cm = wm.verify_and_transform_tool_call("world_fact", {"query": "current Chief Minister there"}, session_state=sess)
+    assert d_there_cm.decision == "rewrite"
+    assert "Maharashtra" in d_there_cm.params["query"]
+
+    # 3. Local zero-API correction learning (phonetic mishear promotes on 2nd corroboration; unrelated switch ignored)
+    assert wm.learn_from_tool_correction(
+        old_tool="check_weather",
+        old_args={"location": "Chennai"},
+        new_tool="check_weather",
+        new_args={"location": "Kochi"},
+        heard_text="oh wait I meant Kochi instead",
+    ) is None
+
+    c1 = wm.learn_from_tool_correction(
+        old_tool="check_weather",
+        old_args={"location": "Cochi"},
+        new_tool="check_weather",
+        new_args={"location": "Kochi"},
+    )
+    assert c1 is not None and c1["rule"]["status"] == "candidate"
+    c2 = wm.learn_from_tool_correction(
+        old_tool="check_weather",
+        old_args={"location": "Cochi"},
+        new_tool="check_weather",
+        new_args={"location": "Kochi"},
+    )
+    assert c2 is not None and c2["rule"]["status"] == "active"
+
+    d_cochi = wm.verify_and_transform_tool_call("check_weather", {"location": "Cochi"}, session_state=sess)
+    assert d_cochi.decision == "rewrite"
+    assert d_cochi.params["location"] == "Kochi"
+
+
+def test_cloud_server_session_scoped_swm_multi_tenant_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify multi-tenant Cloud/Local isolation: User A's SWM rules NEVER leak to User B via ?session_id=."""
+    from fastapi.testclient import TestClient
+    import cloud.server as srv
+
+    monkeypatch.setenv("VOICE_ENGINE_MOCK", "1")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+
+    with TestClient(srv.app) as client:
+        # User A connects with session_id=tenant_alpha and teaches home=Chennai
+        with client.websocket_connect("/ws/voice?session_id=tenant_alpha") as ws_a:
+            ready_a = ws_a.receive_json()
+            assert ready_a["type"] == "ready"
+            assert ready_a["session_id"] == "tenant_alpha"
+            ws_a.send_json({"type": "config", "tts": False})
+            assert ws_a.receive_json()["type"] == "config_ack"
+            ws_a.send_json({"type": "text", "text": "Remember my home city is Chennai"})
+            got_update = False
+            for _ in range(10):
+                ev = ws_a.receive_json()
+                if ev.get("type") == "world_model_rules_update":
+                    got_update = True
+                    assert any("Chennai" in str(x.get("summary", "")) for x in ev.get("learned", []))
+                if ev.get("type") == "turn_done":
+                    break
+            assert got_update
+
+        # REST check: tenant_alpha has the learned rule; tenant_beta has 0 learned rules!
+        r_a = client.get("/v1/world-model?session_id=tenant_alpha").json()
+        r_b = client.get("/v1/world-model?session_id=tenant_beta").json()
+        assert r_a["scope_id"] == "tenant_alpha"
+        assert r_b["scope_id"] == "tenant_beta"
+        assert r_a["learned_count"] >= 1
+        assert r_b["learned_count"] == 0
+        assert any("Chennai" in r["instruction"] for r in r_a["active_rules"])
+        assert not any("Chennai" in r["instruction"] for r in r_b["active_rules"])
+
+        # Reconnect User A with same session_id -> learned rule persists cleanly!
+        with client.websocket_connect("/ws/voice?session_id=tenant_alpha") as ws_a2:
+            ready_a2 = ws_a2.receive_json()
+            assert any("Chennai" in r["instruction"] for r in ready_a2["world_model_rules"])

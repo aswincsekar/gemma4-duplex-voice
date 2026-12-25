@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 import hmac
 import json
@@ -58,6 +59,7 @@ from agents.eot_detector import (
 from agents.symbolic_world_model import (
     SessionWorldState,
     SymbolicWorldModel,
+    _sanitize_scope_id,
     register_world_model_tools,
 )
 from agents.background_worker import (
@@ -129,36 +131,81 @@ class CloudRuntimeState:
         self.tts: Any = None
         self.tool_bundle: ToolConfigBundle = ToolConfigBundle()
         self.world_model: Optional[SymbolicWorldModel] = None
+        self.scoped_world_models: "OrderedDict[Tuple[str, str], SymbolicWorldModel]" = OrderedDict()
         self.tools_summary: Dict[str, Any] = {}
         self.active_sessions: int = 0
         self.started_at: float = time.time()
         self._esc_lock = threading.Lock()
         self.session_escalations: Dict[str, Tuple[AsyncEscalationManager, Callable[[str, str, Dict[str, Any]], None]]] = {}
-        self.session_wm_listeners: Dict[str, Callable[[str, Dict[str, Any]], None]] = {}
+        self.session_wm_listeners: Dict[str, Tuple[str, Callable[[str, Dict[str, Any]], None]]] = {}
 
     def _broadcast_wm_event(self, kind: str, payload: Dict[str, Any]) -> None:
+        ev_scope = _sanitize_scope_id(payload.get("scope_id")) if isinstance(payload, dict) else ""
         with self._esc_lock:
             listeners = list(self.session_wm_listeners.values())
-        for fn in listeners:
+        for l_scope, fn in listeners:
+            # Strict multi-tenant isolation: scoped events ONLY go to matching scope listeners!
+            if ev_scope and l_scope != ev_scope:
+                continue
             try:
                 fn(kind, payload)
             except Exception:
                 pass
 
-    def _init_world_model(self, bundle: ToolConfigBundle) -> Optional[SymbolicWorldModel]:
+    def _init_world_model(
+        self,
+        bundle: ToolConfigBundle,
+        *,
+        scope_id: Optional[str] = None,
+    ) -> Optional[SymbolicWorldModel]:
         if not bundle.world_model.enabled:
             return None
+        safe_scope = _sanitize_scope_id(scope_id)
         store_override: Optional[Path] = None
         if os.environ.get("VOICE_ENGINE_MOCK", "0") == "1" and not bundle.world_model.store_path:
             import tempfile
 
-            store_override = Path(tempfile.gettempdir()) / f"swm_mock_{bundle.profile}_{os.getpid()}.json"
+            if safe_scope:
+                store_override = Path(tempfile.gettempdir()) / f"swm_mock_{bundle.profile}_{os.getpid()}__{safe_scope}.json"
+            else:
+                store_override = Path(tempfile.gettempdir()) / f"swm_mock_{bundle.profile}_{os.getpid()}.json"
         return SymbolicWorldModel(
             profile=bundle.profile,
             config=bundle.world_model,
+            scope_id=safe_scope or None,
             store_path=store_override,
             on_event=self._broadcast_wm_event,
         )
+
+    def get_world_model(
+        self,
+        bundle: Optional[ToolConfigBundle] = None,
+        *,
+        scope_id: Optional[str] = None,
+    ) -> Optional[SymbolicWorldModel]:
+        """Resolve either the shared profile SWM or a tenant/session-isolated SWM (LRU-capped for Cloud Run)."""
+        b = bundle or self.tool_bundle
+        if not b.world_model.enabled:
+            return None
+        safe_scope = _sanitize_scope_id(scope_id)
+        if not safe_scope:
+            if self.world_model is not None and self.world_model.profile == b.profile:
+                return self.world_model
+            return self._init_world_model(b)
+        key = (b.profile, safe_scope)
+        with self._esc_lock:
+            existing = self.scoped_world_models.get(key)
+            if existing is not None:
+                self.scoped_world_models.move_to_end(key)
+                return existing
+        wm = self._init_world_model(b, scope_id=safe_scope)
+        if wm is not None:
+            with self._esc_lock:
+                self.scoped_world_models[key] = wm
+                self.scoped_world_models.move_to_end(key)
+                while len(self.scoped_world_models) > 128:
+                    self.scoped_world_models.popitem(last=False)
+        return wm
 
     def load_all(self) -> None:
         try:
@@ -470,21 +517,52 @@ async def resolve_escalation(ticket_id: str, body: Dict[str, Any]) -> JSONRespon
     raise HTTPException(status_code=404, detail=f"Active escalation ticket '{ticket_id}' not found")
 
 
+def _resolve_scope_id_from_http(request: Request, session_id: Optional[str] = None) -> Optional[str]:
+    cand = (
+        session_id
+        or request.query_params.get("session_id")
+        or request.query_params.get("client_id")
+        or request.query_params.get("user_id")
+        or request.headers.get("x-session-id")
+        or request.headers.get("x-client-id")
+        or request.headers.get("x-user-id")
+    )
+    safe = _sanitize_scope_id(cand)
+    return safe or None
+
+
+def _resolve_scope_id_from_ws(ws: WebSocket) -> Optional[str]:
+    cand = (
+        ws.query_params.get("session_id")
+        or ws.query_params.get("client_id")
+        or ws.query_params.get("user_id")
+        or ws.headers.get("x-session-id")
+        or ws.headers.get("x-client-id")
+        or ws.headers.get("x-user-id")
+    )
+    safe = _sanitize_scope_id(cand)
+    return safe or None
+
+
 @app.get("/v1/world-model")
-async def get_world_model() -> JSONResponse:
-    if STATE.world_model is None:
-        return JSONResponse({"enabled": False, "profile": STATE.tool_bundle.profile, "active_rules": [], "candidate_rules": []})
-    return JSONResponse(STATE.world_model.summary())
+async def get_world_model(request: Request, session_id: Optional[str] = None) -> JSONResponse:
+    scope = _resolve_scope_id_from_http(request, session_id)
+    wm = STATE.get_world_model(scope_id=scope)
+    if wm is None:
+        return JSONResponse({"enabled": False, "profile": STATE.tool_bundle.profile, "scope_id": scope, "active_rules": [], "candidate_rules": []})
+    return JSONResponse(wm.summary())
 
 
 @app.post("/v1/world-model/rules", dependencies=[Depends(_require_api_key)])
-async def add_world_model_rule(body: Dict[str, Any]) -> JSONResponse:
-    if STATE.world_model is None:
+async def add_world_model_rule(request: Request, body: Dict[str, Any], session_id: Optional[str] = None) -> JSONResponse:
+    scope = _resolve_scope_id_from_http(request, session_id or (body or {}).get("session_id"))
+    wm = STATE.get_world_model(scope_id=scope)
+    if wm is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
     instruction = str((body or {}).get("instruction") or "").strip()
     if not instruction:
         raise HTTPException(status_code=400, detail="Missing 'instruction'")
-    rule, op = STATE.world_model.upsert_rule(
+    rule, op = wm.upsert_rule(
         kind=str(body.get("kind") or "policy"),
         instruction=instruction,
         applies_to_tools=list(body.get("applies_to_tools") or []),
@@ -494,35 +572,41 @@ async def add_world_model_rule(body: Dict[str, Any]) -> JSONResponse:
         status=body.get("status"),
         confidence=float(body.get("confidence", 0.90)),
     )
-    return JSONResponse({"op": op, "rule": rule.to_dict()})
+    return JSONResponse({"op": op, "scope_id": scope, "rule": rule.to_dict()})
 
 
 @app.post("/v1/world-model/rules/{rule_id}/promote", dependencies=[Depends(_require_api_key)])
-async def promote_world_model_rule(rule_id: str) -> JSONResponse:
-    if STATE.world_model is None:
+async def promote_world_model_rule(request: Request, rule_id: str, session_id: Optional[str] = None) -> JSONResponse:
+    scope = _resolve_scope_id_from_http(request, session_id)
+    wm = STATE.get_world_model(scope_id=scope)
+    if wm is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
-    promoted = STATE.world_model.promote_rule(rule_id)
+    promoted = wm.promote_rule(rule_id)
     if promoted is None:
         raise HTTPException(status_code=404, detail=f"Rule '{rule_id}' not found")
-    return JSONResponse({"promoted": True, "rule": promoted.to_dict()})
+    return JSONResponse({"promoted": True, "scope_id": scope, "rule": promoted.to_dict()})
 
 
 @app.delete("/v1/world-model/rules/{rule_id}", dependencies=[Depends(_require_api_key)])
-async def delete_world_model_rule(rule_id: str, hard: bool = False) -> JSONResponse:
-    if STATE.world_model is None:
+async def delete_world_model_rule(request: Request, rule_id: str, hard: bool = False, session_id: Optional[str] = None) -> JSONResponse:
+    scope = _resolve_scope_id_from_http(request, session_id)
+    wm = STATE.get_world_model(scope_id=scope)
+    if wm is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
-    removed = STATE.world_model.demote_or_delete_rule(rule_id, delete=hard)
+    removed = wm.demote_or_delete_rule(rule_id, delete=hard)
     if removed is None:
         raise HTTPException(status_code=404, detail=f"Rule '{rule_id}' not found")
-    return JSONResponse({"deleted": hard, "demoted": not hard, "rule": removed})
+    return JSONResponse({"deleted": hard, "demoted": not hard, "scope_id": scope, "rule": removed})
 
 
 @app.post("/v1/world-model/compile", dependencies=[Depends(_require_api_key)])
-async def compile_world_model_episode(body: Dict[str, Any]) -> JSONResponse:
-    if STATE.world_model is None:
+async def compile_world_model_episode(request: Request, body: Dict[str, Any], session_id: Optional[str] = None) -> JSONResponse:
+    scope = _resolve_scope_id_from_http(request, session_id or (body or {}).get("session_id"))
+    wm = STATE.get_world_model(scope_id=scope)
+    if wm is None:
         raise HTTPException(status_code=400, detail="Symbolic World Model is disabled")
     use_llm = bool((body or {}).get("use_llm", True))
-    res = STATE.world_model.compile_experience_sync(dict(body or {}), use_llm=use_llm)
+    res = wm.compile_experience_sync(dict(body or {}), use_llm=use_llm)
     return JSONResponse(res)
 
 
@@ -581,6 +665,10 @@ def _dispatch_cmds_cloud(
                 call_info: Dict[str, Any] = {"name": dec.tool_name, "args": dec_params}
                 if dec.tool_name != t_name:
                     call_info["redirected_from"] = t_name
+                if dec.matched_rule_ids:
+                    call_info["swm_rules"] = list(dec.matched_rule_ids)
+                if dec.notes:
+                    call_info["swm_notes"] = list(dec.notes)
                 dispatched_calls.append(call_info)
             wrapped = {
                 "action": "TOOL",
@@ -624,12 +712,13 @@ async def ws_voice(ws: WebSocket) -> None:
         return
 
     STATE.active_sessions += 1
-    session_id = uuid.uuid4().hex[:10]
+    scope_id = _resolve_scope_id_from_ws(ws)
+    session_id = scope_id or uuid.uuid4().hex[:10]
     loop = asyncio.get_running_loop()
 
-    # Per-session isolated config, tools, dialogue variety tracker, symbolic world state, and async tool result queue
+    # Per-session isolated config, tools, dialogue variety tracker, scoped symbolic world model, and async tool result queue
     bundle = STATE.tool_bundle
-    wm: Optional[SymbolicWorldModel] = STATE.world_model
+    wm: Optional[SymbolicWorldModel] = STATE.get_world_model(bundle, scope_id=scope_id)
     session_state: Optional[SessionWorldState] = SessionWorldState(session_id=session_id) if wm is not None else None
     applied_rules_by_tool: Dict[str, List[str]] = {}
     session_lang = "auto"
@@ -678,7 +767,7 @@ async def ws_voice(ws: WebSocket) -> None:
         loop.call_soon_threadsafe(lambda: asyncio.create_task(_send()))
 
     with STATE._esc_lock:
-        STATE.session_wm_listeners[session_id] = _on_wm_event
+        STATE.session_wm_listeners[session_id] = (scope_id or "", _on_wm_event)
 
     esc_mgr: Optional[AsyncEscalationManager] = (
         AsyncEscalationManager(
@@ -732,6 +821,7 @@ async def ws_voice(ws: WebSocket) -> None:
     overlap_ctx: Dict[str, Any] = {}
     last_assistant_text = ""
     last_dispatched_tool = ""
+    last_dispatched_call_obj: Dict[str, Any] = {}
     pending_overlap_prefix = ""
     pending_additive_notes: List[str] = []
 
@@ -798,6 +888,24 @@ async def ws_voice(ws: WebSocket) -> None:
                     "latency_ms": heard.get("latency_ms", 0.0),
                 }
             )
+            # High-ROI SWM: learn voice-taught personal aliases & preferences locally (<1 ms, zero cloud API!)
+            if txt and wm is not None:
+                learned_items = wm.learn_from_user_utterance(txt, session_state=session_state)
+                if learned_items:
+                    print(
+                        f"  [WorldModel] Voice-taught rule(s) ({session_id}): "
+                        f"{[x.get('summary') for x in learned_items]}",
+                        flush=True,
+                    )
+                    await ws.send_json(
+                        {
+                            "type": "world_model_rules_update",
+                            "scope_id": scope_id,
+                            "learned": learned_items,
+                            "world_model_rules": _wm_rules_snapshot(),
+                            "session_state": session_state.to_dict() if session_state is not None else None,
+                        }
+                    )
             # Multi-Entity Companion Safety Net: if the user asked about 2 entities in one turn
             # (e.g. "Prime Minister of UK and Canada") and Gemma 4 only emitted 1 tool on Hop 0,
             # immediately dispatch the missing companion read-only tool in parallel so both coalesce!
@@ -844,7 +952,7 @@ async def ws_voice(ws: WebSocket) -> None:
         suppress_hold_cue: bool = False,
         already_streamed_samples: int = 0,
     ) -> None:
-        nonlocal turn_counter, last_eot_prob, last_assistant_text, last_dispatched_tool
+        nonlocal turn_counter, last_eot_prob, last_assistant_text, last_dispatched_tool, last_dispatched_call_obj
         cancel_ev.clear()
         ev_q: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
 
@@ -1005,6 +1113,7 @@ async def ws_voice(ws: WebSocket) -> None:
                 turn_dispatched_calls.extend([c for c in calls if isinstance(c, dict)])
                 tool_names = [str(c.get("name") or "") if isinstance(c, dict) else str(c) for c in calls]
                 if calls and isinstance(calls[-1], dict):
+                    last_dispatched_call_obj = {"name": str(calls[-1].get("name") or ""), "args": dict(calls[-1].get("args") or {})}
                     last_dispatched_tool = f"{calls[-1].get('name', '')}({json.dumps(calls[-1].get('args', {}), ensure_ascii=False)})"
                 await ws.send_json({"type": "tool_dispatch", "tools": tool_names, "calls": calls})
             elif kind == "clause":
@@ -1088,6 +1197,8 @@ async def ws_voice(ws: WebSocket) -> None:
                     await ws.send_json({"type": "tool_result", "id": n_id, "tool": n_name, "payload": n_pay})
                     p_obj = format_tool_payload_for_voice_llm(n_name, n_pay)
                     lines.append(f"[TOOL_RESULT id={n_id} source={n_name}] {json.dumps(p_obj, ensure_ascii=False)}")
+                if session_state is not None and session_state.verified_slots:
+                    await ws.send_json({"type": "world_model_state", "session_state": session_state.to_dict()})
                 directive = vt.build_proactive_style_cue(forced_lang=session_lang)
                 res_msg = "\n".join(lines) + ("\n" + directive if directive else "")
 
@@ -1528,6 +1639,7 @@ async def ws_voice(ws: WebSocket) -> None:
                                 "latency_ms": round(lat_ms, 1),
                             }
                         )
+                        prev_call = dict(last_dispatched_call_obj) if last_dispatched_call_obj else {}
                         calls_out_r: List[Dict[str, Any]] = []
                         sync_r, _ = _dispatch_cmds_cloud(
                             fork_cmds,
@@ -1538,7 +1650,19 @@ async def ws_voice(ws: WebSocket) -> None:
                             dispatched_calls=calls_out_r,
                         )
                         if calls_out_r and isinstance(calls_out_r[-1], dict):
+                            last_dispatched_call_obj = {
+                                "name": str(calls_out_r[-1].get("name") or ""),
+                                "args": dict(calls_out_r[-1].get("args") or {}),
+                            }
                             last_dispatched_tool = f"{calls_out_r[-1].get('name', '')}({json.dumps(calls_out_r[-1].get('args', {}), ensure_ascii=False)})"
+                            if wm is not None and prev_call.get("name"):
+                                wm.learn_from_tool_correction(
+                                    old_tool=str(prev_call.get("name") or ""),
+                                    old_args=dict(prev_call.get("args") or {}),
+                                    new_tool=str(calls_out_r[-1].get("name") or ""),
+                                    new_args=dict(calls_out_r[-1].get("args") or {}),
+                                    heard_text=heard_txt,
+                                )
                         await ws.send_json(
                             {
                                 "type": "tool_dispatch",
@@ -1766,6 +1890,18 @@ async def ws_voice(ws: WebSocket) -> None:
                 elif mtype == "text":
                     txt = str(data.get("text", "")).strip()
                     if txt:
+                        if wm is not None:
+                            learned_items = wm.learn_from_user_utterance(txt, session_state=session_state)
+                            if learned_items:
+                                await ws.send_json(
+                                    {
+                                        "type": "world_model_rules_update",
+                                        "scope_id": scope_id,
+                                        "learned": learned_items,
+                                        "world_model_rules": _wm_rules_snapshot(),
+                                        "session_state": session_state.to_dict() if session_state is not None else None,
+                                    }
+                                )
                         await _launch_turn(text_in=txt)
                 elif mtype == "config":
                     needs_reset = False
@@ -1783,7 +1919,7 @@ async def ws_voice(ws: WebSocket) -> None:
                         p_cfg = _resolve_profile_config_path(str(cfg_req))
                         if p_cfg is not None and p_cfg.exists():
                             bundle = load_tool_config(p_cfg)
-                            wm = STATE._init_world_model(bundle)
+                            wm = STATE.get_world_model(bundle, scope_id=scope_id)
                             session_state = SessionWorldState(session_id=session_id) if wm is not None else None
                             if esc_mgr is not None:
                                 esc_mgr.on_experience = wm.compile_experience_async if wm is not None else None
@@ -1873,15 +2009,23 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
     from audio.vad import FastSileroVAD
 
     loop = asyncio.get_running_loop()
-    session_id = f"rt_{uuid.uuid4().hex[:10]}"
+    rt_scope = _resolve_scope_id_from_ws(ws)
+    session_id = rt_scope or f"rt_{uuid.uuid4().hex[:10]}"
     bundle = STATE.tool_bundle
-    wm = STATE.world_model
+    wm = STATE.get_world_model(bundle, scope_id=rt_scope)
     session_state = SessionWorldState(session_id=session_id) if wm is not None else None
     tts_enabled = bool(bundle.default_tts) and (getattr(STATE.tts, "backend", "none") != "none")
     applied_rules_by_tool: Dict[str, List[str]] = {}
     result_q: asyncio.Queue[Tuple[str, str, Dict[str, Any]]] = asyncio.Queue()
 
     def _on_tool_done(tid: str, tname: str, payload: Dict[str, Any]) -> None:
+        if wm is not None:
+            wm.observe_tool_result(
+                tname,
+                payload,
+                session_state=session_state,
+                applied_rule_ids=applied_rules_by_tool.pop(tname, ()),
+            )
         loop.call_soon_threadsafe(result_q.put_nowait, (tid, tname, payload))
 
     task_mgr, t_info, fast_sec = STATE.build_session_tools(
@@ -2247,6 +2391,8 @@ async def ws_openai_realtime(ws: WebSocket) -> None:
                 texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text")]
                 if texts:
                     pending_text = " ".join(texts).strip()
+                    if pending_text and wm is not None:
+                        wm.learn_from_user_utterance(pending_text, session_state=session_state)
                 await _send_json({"type": "conversation.item.created", "item": item})
             elif etype == "response.cancel":
                 await _cancel_active_resp()

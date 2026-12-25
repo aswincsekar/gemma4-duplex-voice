@@ -817,22 +817,67 @@
       }
     }
 
-    function renderWorldModelRules(rules) {
-      const list = Array.isArray(rules) ? rules : [];
-      wmCount.textContent = String(list.length);
+    function getPersistentSessionId() {
+      try {
+        const qp = new URLSearchParams(location.search);
+        const explicit = (qp.get("session_id") || qp.get("client_id") || qp.get("user_id") || "").trim();
+        if (explicit) return explicit;
+        let saved = localStorage.getItem("gemma4_swm_session_id");
+        if (!saved) {
+          saved = "web_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+          localStorage.setItem("gemma4_swm_session_id", saved);
+        }
+        return saved;
+      } catch (_) {
+        return "web_local";
+      }
+    }
+    const clientSessionId = getPersistentSessionId();
+    let lastWmRules = [];
+    let lastSessionState = null;
+
+    function renderWorldModelRules(rules, sessionState) {
+      if (Array.isArray(rules)) lastWmRules = rules;
+      if (sessionState !== undefined) lastSessionState = sessionState;
+      const list = Array.isArray(lastWmRules) ? lastWmRules : [];
+      const learnedCount = list.filter(r => r && r.source && r.source !== "seed").length;
+      wmCount.textContent = learnedCount > 0 ? `${learnedCount} learned · ${list.length}` : String(list.length);
+      wmRulesEl.innerHTML = "";
+      if (lastSessionState && lastSessionState.verified_slots) {
+        const slots = lastSessionState.verified_slots;
+        const showKeys = ["home_city", "office_city", "last_location", "last_region", "unit_pref"];
+        const parts = showKeys.filter(k => slots[k]).map(k => `${k.replace("last_", "")}=${slots[k]}`);
+        if (parts.length) {
+          const ctxDiv = document.createElement("div");
+          ctxDiv.className = "rule-item";
+          const tag = document.createElement("span");
+          tag.className = "rule-tag";
+          tag.textContent = "context";
+          ctxDiv.appendChild(tag);
+          ctxDiv.appendChild(document.createTextNode(parts.join(" · ")));
+          wmRulesEl.appendChild(ctxDiv);
+        }
+      }
       if (!list.length) {
-        wmRulesEl.textContent = "No active Symbolic World Model rules for this profile.";
+        if (!wmRulesEl.childNodes.length) {
+          wmRulesEl.textContent = "No active Symbolic World Model rules for this profile.";
+        }
         return;
       }
-      wmRulesEl.innerHTML = "";
-      for (const r of list) {
+      const sorted = [...list].sort((a, b) => {
+        const al = a && a.source !== "seed" ? 0 : 1;
+        const bl = b && b.source !== "seed" ? 0 : 1;
+        return al - bl;
+      });
+      for (const r of sorted) {
         const div = document.createElement("div");
         div.className = "rule-item";
         const tag = document.createElement("span");
         tag.className = "rule-tag";
-        tag.textContent = r.kind || "rule";
+        tag.textContent = (r.source && r.source !== "seed" ? "learned · " : "") + (r.kind || "rule");
         div.appendChild(tag);
-        div.appendChild(document.createTextNode(r.instruction || r.description || JSON.stringify(r)));
+        const hitsTxt = r.hits ? ` (${r.hits}×)` : "";
+        div.appendChild(document.createTextNode((r.instruction || r.description || JSON.stringify(r)) + hitsTxt));
         wmRulesEl.appendChild(div);
       }
     }
@@ -1387,7 +1432,7 @@
       await ensureAudioContext();
 
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(`${proto}//${location.host}/ws/voice`);
+      ws = new WebSocket(`${proto}//${location.host}/ws/voice?session_id=${encodeURIComponent(clientSessionId)}`);
       ws.binaryType = "arraybuffer";
 
       ws.onopen = async () => {
@@ -1499,12 +1544,23 @@
             telSpec.textContent = `Prefetched ${calls[0].name}`;
             addLog("sys", `Anticipatory pre-fetch → ${desc}`);
           }
+        } else if (m.type === "world_model_rules_update") {
+          renderWorldModelRules(m.world_model_rules || [], m.session_state);
+          const learned = Array.isArray(m.learned) ? m.learned : [];
+          if (learned.length) {
+            const sum = learned.map(x => x.summary || (x.rule && x.rule.instruction) || "rule").join(", ");
+            telSpec.textContent = `SWM learned: ${sum}`;
+            addLog("sys", `World Model learned → ${sum}`);
+          }
+        } else if (m.type === "world_model_state") {
+          renderWorldModelRules(null, m.session_state);
         } else if (m.type === "tool_dispatch") {
           const calls = Array.isArray(m.calls) && m.calls.length ? m.calls : (m.tools || []).map(n => ({ name: n, args: {} }));
           const desc = calls.map(c => {
             const label = c.redirected_from ? `${c.redirected_from} ↪ ${c.name}` : (c.name || "tool");
             const argStr = c.args && Object.keys(c.args).length ? `(${JSON.stringify(c.args)})` : "";
-            return `${label}${argStr}`;
+            const swmStr = Array.isArray(c.swm_notes) && c.swm_notes.length ? ` [SWM: ${c.swm_notes[0]}]` : "";
+            return `${label}${argStr}${swmStr}`;
           }).join(", ");
           const prefix = m.replaced ? "Replaced Tool → " : (m.forked ? "Parallel Fork → " : "Tool → ");
           addLog("tool", `${prefix}${desc}`);

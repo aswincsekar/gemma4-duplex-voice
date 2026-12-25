@@ -532,7 +532,64 @@ def _apply_param_transform(val: Any, action: Dict[str, Any]) -> Any:
                 return s
     if op == "set_default":
         return s if s.strip() else action.get("value", s)
+    if op == "replace_alias":
+        aliases = action.get("aliases")
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        alias_list = [str(a).strip() for a in (aliases or []) if str(a).strip()]
+        if not alias_list and action.get("alias"):
+            alias_list = [str(action.get("alias")).strip()]
+        target = str(action.get("value") or "").strip()
+        if not alias_list or not target:
+            return val
+        s_clean = s.strip()
+        for al in alias_list:
+            if s_clean.lower() == al.lower():
+                return target
+        # Also substitute whole-word alias phrases inside natural queries (e.g. "weather at home")
+        out_s = s
+        for al in alias_list:
+            out_s = re.sub(rf"\b{re.escape(al)}\b", target, out_s, flags=re.IGNORECASE)
+        return out_s
     return val
+
+
+_DEICTIC_LOC_RE = re.compile(
+    r"^\s*(?:there|here|that\s+(?:city|place|town|location|country|state)|same\s+(?:city|place|location)|current\s+city)\s*$",
+    re.IGNORECASE,
+)
+_DEICTIC_QUERY_RE = re.compile(
+    r"\b(?:there|that\s+(?:city|state|country|place)|same\s+(?:city|state|country))\b",
+    re.IGNORECASE,
+)
+_HOME_ALIAS_RE = re.compile(
+    r"\b(?:my\s+home(?:\s+city|\s+town|\s+location)?\s+is|i\s+live\s+in|i'?m\s+(?:based\s+)?in|when\s+i\s+say\s+home(?:[\s,]+(?:check|use|i\s+mean))?)\s+([A-Z][A-Za-z.\s]{1,28}?)(?=\s*(?:[.,!?]|$|\b(?:please|now|always|and|so)\b))",
+    re.IGNORECASE,
+)
+_OFFICE_ALIAS_RE = re.compile(
+    r"\b(?:my\s+(?:office|work(?:place)?)\s+(?:is\s+in|city\s+is|is)|i\s+work\s+in|when\s+i\s+say\s+(?:office|work)(?:[\s,]+(?:check|use|i\s+mean))?)\s+([A-Z][A-Za-z.\s]{1,28}?)(?=\s*(?:[.,!?]|$|\b(?:please|now|always|and|so)\b))",
+    re.IGNORECASE,
+)
+_CUSTOM_ALIAS_RE = re.compile(
+    r"\b(?:when\s+i\s+say|remember(?:\s+that)?)\s+[\"']?([A-Za-z][A-Za-z0-9\s]{1,20}?)[\"']?\s+(?:i\s+mean|means|is|check)\s+[\"']?([A-Za-z][A-Za-z0-9.\s]{1,28}?)[\"']?(?=\s*(?:[.,!?]|$))",
+    re.IGNORECASE,
+)
+_UNIT_PREF_RE = re.compile(
+    r"\b(?:always\s+(?:use|give|report|show)|prefer|switch\s+to|in)\s+(?:temperatures?\s+in\s+)?(celsius|fahrenheit)\b",
+    re.IGNORECASE,
+)
+_BREVITY_PREF_RE = re.compile(
+    r"\b(?:always\s+(?:keep|make)\s+(?:answers|replies|responses)\s+(?:short|brief|concise|under\s+one\s+sentence)|be\s+(?:more\s+)?concise)\b",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_scope_id(scope_id: Optional[str]) -> str:
+    raw = str(scope_id or "").strip()
+    if not raw:
+        return ""
+    safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", raw).strip("._-")
+    return safe[:64]
 
 
 class SymbolicWorldModel:
@@ -543,11 +600,13 @@ class SymbolicWorldModel:
         profile: str = "cloud_voice_assistant",
         config: Optional[WorldModelConfig] = None,
         *,
+        scope_id: Optional[str] = None,
         store_path: Optional[str | Path] = None,
         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         http_client: Optional[httpx.Client] = None,
     ) -> None:
         self.profile = str(profile or "default").strip() or "default"
+        self.scope_id = _sanitize_scope_id(scope_id)
         self.config = config or WorldModelConfig()
         norm_model, _ = normalize_escalation_model(self.config.compiler_model)
         self.config.compiler_model = norm_model
@@ -556,10 +615,17 @@ class SymbolicWorldModel:
         resolved_path = store_path or self.config.store_path
         if resolved_path:
             p = Path(resolved_path)
-            self.store_path = p if p.is_absolute() else (REPO_ROOT / p)
+            base_p = p if p.is_absolute() else (REPO_ROOT / p)
+            if self.scope_id and not store_path:
+                self.store_path = base_p.parent / "sessions" / f"{base_p.stem}__{self.scope_id}.json"
+            else:
+                self.store_path = base_p
         else:
             safe_prof = re.sub(r"[^a-zA-Z0-9_.-]+", "_", self.profile)
-            self.store_path = DEFAULT_WORLD_MODELS_DIR / f"{safe_prof}.json"
+            if self.scope_id:
+                self.store_path = DEFAULT_WORLD_MODELS_DIR / "sessions" / f"{safe_prof}__{self.scope_id}.json"
+            else:
+                self.store_path = DEFAULT_WORLD_MODELS_DIR / f"{safe_prof}.json"
 
         self._lock = threading.RLock()
         self._rules: Dict[str, SymbolicRule] = {}
@@ -633,6 +699,7 @@ class SymbolicWorldModel:
             payload = {
                 "schema_version": 1,
                 "profile": self.profile,
+                "scope_id": self.scope_id or None,
                 "compiled_episodes": self._compiled_episodes,
                 "last_compiled_at": self._last_compiled_at,
                 "updated_at": time.time(),
@@ -679,6 +746,38 @@ class SymbolicWorldModel:
                 params=cur_params,
             )
 
+        # 0. High-ROI <0.1 ms deterministic cross-turn slot carryover ("there" / "here" / "that city" -> last_location)
+        if session_state is not None and session_state.verified_slots:
+            last_loc = str(session_state.verified_slots.get("last_location") or "").strip()
+            last_reg = str(session_state.verified_slots.get("last_region") or "").strip()
+            if cur_tool == "check_weather" and last_loc:
+                loc_val = str(cur_params.get("location") or "").strip()
+                if not loc_val or _DEICTIC_LOC_RE.match(loc_val):
+                    cur_params["location"] = last_loc
+                    matched_ids.append("SWM-SLOT-CARRYOVER")
+                    notes.append(f"slot carryover: location {loc_val or '(empty)'!r} -> {last_loc!r}")
+                    decision = "rewrite"
+            elif cur_tool == "get_time" and last_loc:
+                tz_val = str(cur_params.get("timezone") or "").strip()
+                if _DEICTIC_LOC_RE.match(tz_val):
+                    cur_params["timezone"] = last_loc
+                    matched_ids.append("SWM-SLOT-CARRYOVER")
+                    notes.append(f"slot carryover: timezone {tz_val!r} -> {last_loc!r}")
+                    decision = "rewrite"
+            elif cur_tool in ("world_fact", "web_search") and (last_reg or last_loc):
+                q_val = str(cur_params.get("query") or "").strip()
+                if q_val and _DEICTIC_QUERY_RE.search(q_val):
+                    # "Chief Minister there" -> prefer state/region if available, else last_location
+                    prefer_reg = bool(re.search(r"\b(?:chief\s+minister|governor|state|capital)\b", q_val, re.IGNORECASE))
+                    target_place = (last_reg if (prefer_reg and last_reg) else (last_loc or last_reg))
+                    new_q = _DEICTIC_QUERY_RE.sub(f"of {target_place}", q_val)
+                    new_q = re.sub(r"\bof\s+of\b", "of", new_q, flags=re.IGNORECASE)
+                    if new_q != q_val:
+                        cur_params["query"] = new_q
+                        matched_ids.append("SWM-SLOT-CARRYOVER")
+                        notes.append(f"slot carryover: query -> {new_q!r}")
+                        decision = "rewrite"
+
         with self._lock:
             active_rules = [r for r in self._rules.values() if r.status == "active"]
 
@@ -704,13 +803,21 @@ class SymbolicWorldModel:
 
             if rule.kind == "param_transform" and op == "param_transform":
                 fld = str(act.get("field") or "").strip()
-                if fld and (fld in cur_params or act.get("transform") == "set_default"):
-                    old_val = cur_params.get(fld)
+                xform = str(act.get("transform") or "").strip().lower()
+                target_fields: List[str] = []
+                if xform == "replace_alias" and (fld in ("*", "") or fld not in cur_params):
+                    for cand_f in ("location", "timezone", "query", "topic"):
+                        if cand_f in cur_params:
+                            target_fields.append(cand_f)
+                elif fld and (fld in cur_params or xform == "set_default"):
+                    target_fields.append(fld)
+                for tf in target_fields:
+                    old_val = cur_params.get(tf)
                     new_val = _apply_param_transform(old_val, act)
                     if new_val != old_val:
-                        cur_params[fld] = new_val
+                        cur_params[tf] = new_val
                         matched_ids.append(rule.rule_id)
-                        notes.append(f"{rule.rule_id}: transformed {fld} {old_val!r} -> {new_val!r}")
+                        notes.append(f"{rule.rule_id}: {old_val!r} -> {new_val!r}")
                         if decision == "allow":
                             decision = "rewrite"
 
@@ -883,6 +990,33 @@ class SymbolicWorldModel:
         event_name = f"tool:{tool_name}:{'ok' if ok else 'fail'}"
         if session_state is not None:
             session_state.record_tool_event(tool_name, ok, applied_rule_ids)
+            # Extract live cross-turn entity & location slots for <0.1 ms deictic carryover
+            if ok and isinstance(payload, dict):
+                if tool_name == "check_weather":
+                    loc_full = str(payload.get("location") or "").strip()
+                    if loc_full:
+                        parts = [p.strip() for p in loc_full.split(",") if p.strip()]
+                        session_state.set_slot("last_location", parts[0])
+                        if len(parts) >= 2:
+                            session_state.set_slot("last_region", parts[1])
+                elif tool_name == "get_time":
+                    loc_t = str(payload.get("location") or payload.get("timezone") or "").strip()
+                    if loc_t and loc_t.lower() not in ("local", "utc"):
+                        session_state.set_slot("last_location", loc_t.split("/")[-1].replace("_", " "))
+                elif tool_name == "world_fact":
+                    q_f = str(payload.get("query") or "").strip()
+                    if q_f:
+                        session_state.set_slot("last_fact_query", q_f[:80])
+                        m_of = re.search(r"\bof\s+(?:the\s+)?([A-Za-z][A-Za-z.\s]{1,30})$", q_f, re.IGNORECASE)
+                        if m_of:
+                            session_state.set_slot("last_region", m_of.group(1).strip())
+                elif tool_name in ("find_loads", "book_load"):
+                    if payload.get("origin"):
+                        session_state.set_slot("last_origin", str(payload["origin"]))
+                    if payload.get("destination"):
+                        session_state.set_slot("last_destination", str(payload["destination"]))
+                    if payload.get("load_id"):
+                        session_state.set_slot("last_load_id", str(payload["load_id"]))
             with self._lock:
                 for tr in self._transitions:
                     if tr.event == event_name and (tr.from_state == "*" or tr.from_state == session_state.current_state):
@@ -893,6 +1027,245 @@ class SymbolicWorldModel:
 
         if applied_rule_ids:
             self.record_outcome(applied_rule_ids, success=ok)
+
+    # ── High-ROI Local Zero-API Learning (Voice-Taught Rules & Corrections) ──
+
+    def learn_from_user_utterance(
+        self,
+        utterance: str,
+        *,
+        session_state: Optional[SessionWorldState] = None,
+    ) -> List[Dict[str, Any]]:
+        """Extract & persist high-ROI personal alias/preference rules locally (<1 ms, zero cloud API).
+
+        Supports spoken directives like:
+          - "Remember my home city is Chennai" / "I live in Chennai" / "When I say home check Chennai"
+          - "My office is in Bengaluru" / "When I say work check Bengaluru"
+          - "When I say Madras I mean Chennai"
+          - "Always use Fahrenheit" / "Always give temperatures in Celsius"
+          - "Always keep answers short"
+        """
+        if not self.config.enabled:
+            return []
+        txt = " ".join(str(utterance or "").strip().split())
+        if len(txt) < 8:
+            return []
+
+        learned: List[Dict[str, Any]] = []
+
+        # 1. Home city alias -> deterministic pre-tool param_transform
+        m_home = _HOME_ALIAS_RE.search(txt)
+        if m_home:
+            city = m_home.group(1).strip(" .,?!")
+            if city and len(city) <= 32 and city.lower() not in ("here", "there", "home", "a", "the", "my"):
+                rule, op = self.upsert_rule(
+                    kind="param_transform",
+                    instruction=f"When the user says 'home', resolve location to {city}.",
+                    applies_to_tools=["check_weather", "get_time", "latest_news", "world_fact"],
+                    trigger_patterns=[r"\b(home|my\s+home|my\s+city|my\s+hometown)\b"],
+                    action={
+                        "op": "param_transform",
+                        "field": "location",
+                        "transform": "replace_alias",
+                        "aliases": ["my hometown", "my home", "my city", "home"],
+                        "value": city,
+                    },
+                    source="user_taught",
+                    status="active",
+                    confidence=0.96,
+                )
+                if session_state is not None:
+                    session_state.set_slot("home_city", city)
+                learned.append({"op": op, "rule": rule.to_dict(), "summary": f"home → {city}"})
+
+        # 2. Office / work city alias
+        m_off = _OFFICE_ALIAS_RE.search(txt)
+        if m_off:
+            city = m_off.group(1).strip(" .,?!")
+            if city and len(city) <= 32 and city.lower() not in ("here", "there", "office", "work", "a", "the"):
+                rule, op = self.upsert_rule(
+                    kind="param_transform",
+                    instruction=f"When the user says 'office' or 'work', resolve location to {city}.",
+                    applies_to_tools=["check_weather", "get_time", "latest_news"],
+                    trigger_patterns=[r"\b(office|my\s+office|work|workplace)\b"],
+                    action={
+                        "op": "param_transform",
+                        "field": "location",
+                        "transform": "replace_alias",
+                        "aliases": ["my office", "workplace", "office", "work"],
+                        "value": city,
+                    },
+                    source="user_taught",
+                    status="active",
+                    confidence=0.96,
+                )
+                if session_state is not None:
+                    session_state.set_slot("office_city", city)
+                learned.append({"op": op, "rule": rule.to_dict(), "summary": f"office → {city}"})
+
+        # 3. Generic spoken alias ("When I say Madras I mean Chennai")
+        if not m_home and not m_off:
+            m_cus = _CUSTOM_ALIAS_RE.search(txt)
+            if m_cus:
+                src_a = m_cus.group(1).strip(" .,?!")
+                dst_a = m_cus.group(2).strip(" .,?!")
+                if (
+                    src_a
+                    and dst_a
+                    and src_a.lower() != dst_a.lower()
+                    and len(src_a.split()) <= 3
+                    and len(dst_a.split()) <= 4
+                    and src_a.lower() not in ("it", "that", "this", "what", "who")
+                ):
+                    rule, op = self.upsert_rule(
+                        kind="param_transform",
+                        instruction=f"Resolve spoken alias '{src_a}' to '{dst_a}' before tool execution.",
+                        applies_to_tools=["check_weather", "get_time", "world_fact", "web_search"],
+                        trigger_patterns=[rf"\b{re.escape(src_a)}\b"],
+                        action={
+                            "op": "param_transform",
+                            "field": "location",
+                            "transform": "replace_alias",
+                            "aliases": [src_a],
+                            "value": dst_a,
+                        },
+                        source="user_taught",
+                        status="active",
+                        confidence=0.95,
+                    )
+                    learned.append({"op": op, "rule": rule.to_dict(), "summary": f"{src_a} → {dst_a}"})
+
+        # 4. Temperature unit preference ("Always use Fahrenheit" / "Prefer Celsius")
+        m_unit = _UNIT_PREF_RE.search(txt)
+        if m_unit and re.search(r"\b(?:always|prefer|switch|remember)\b", txt, re.IGNORECASE):
+            unit = m_unit.group(1).capitalize()
+            rule, op = self.upsert_rule(
+                kind="policy",
+                instruction=f"Always report temperatures in {unit}.",
+                applies_to_tools=["check_weather"],
+                trigger_patterns=[],
+                action={},
+                source="user_taught",
+                status="active",
+                confidence=0.95,
+            )
+            if session_state is not None:
+                session_state.set_slot("unit_pref", unit)
+            learned.append({"op": op, "rule": rule.to_dict(), "summary": f"units → {unit}"})
+
+        # 5. Concise style preference
+        if _BREVITY_PREF_RE.search(txt):
+            rule, op = self.upsert_rule(
+                kind="policy",
+                instruction="Keep spoken replies ultra-brief (at most one concise sentence).",
+                applies_to_tools=[],
+                trigger_patterns=[],
+                action={},
+                source="user_taught",
+                status="active",
+                confidence=0.94,
+            )
+            learned.append({"op": op, "rule": rule.to_dict(), "summary": "style → ultra-brief"})
+
+        if learned:
+            with self._lock:
+                self._compiled_episodes += len(learned)
+                self._last_compiled_at = time.time()
+                self.save()
+            self._emit_event(
+                "world_model_rule_learned",
+                {
+                    "profile": self.profile,
+                    "scope_id": self.scope_id or None,
+                    "learned": learned,
+                },
+            )
+        return learned
+
+    def learn_from_tool_correction(
+        self,
+        *,
+        old_tool: str,
+        old_args: Dict[str, Any],
+        new_tool: str,
+        new_args: Dict[str, Any],
+        heard_text: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Compile a local candidate rule from a mid-flight REPLACE_TOOL correction (zero API key!).
+
+        For example, if the user repeatedly corrects a misheard location (`Cochi` -> `Kochi`) or
+        redirects one tool to another, stores a `candidate` rule that auto-promotes on corroboration.
+        """
+        if not self.config.enabled:
+            return None
+        old_t = str(old_tool or "").strip()
+        new_t = str(new_tool or "").strip()
+        if not old_t or not new_t:
+            return None
+
+        # Case A: Same tool, corrected primary string param (e.g. phonetic/acoustic mishear)
+        if old_t == new_t:
+            for fld in ("location", "timezone", "query"):
+                v_old = str((old_args or {}).get(fld) or "").strip()
+                v_new = str((new_args or {}).get(fld) or "").strip()
+                if (
+                    v_old
+                    and v_new
+                    and v_old.lower() != v_new.lower()
+                    and len(v_old) <= 28
+                    and len(v_new) <= 28
+                ):
+                    # Only compile phonetic/near-spelling alias corrections (prevents mapping unrelated cities
+                    # like "Chennai" -> "Kochi" when the user simply changed their mind!)
+                    a_l, b_l = v_old.lower(), v_new.lower()
+                    shared = sum(1 for ch in set(a_l) if ch in b_l)
+                    sim = (2.0 * shared) / float(len(set(a_l)) + len(set(b_l)) + 1e-9)
+                    if sim >= 0.65 and abs(len(a_l) - len(b_l)) <= 3:
+                        rule, op = self.upsert_rule(
+                            kind="param_transform",
+                            instruction=f"Auto-correct '{v_old}' to '{v_new}' on {new_t}.{fld}.",
+                            applies_to_tools=[new_t],
+                            trigger_patterns=[rf"\b{re.escape(v_old)}\b"],
+                            action={
+                                "op": "param_transform",
+                                "field": fld,
+                                "transform": "replace_alias",
+                                "aliases": [v_old],
+                                "value": v_new,
+                            },
+                            source="tool_recovery",
+                            status=None,  # enters as candidate -> promotes on 2nd corroboration!
+                            confidence=0.72,
+                        )
+                        with self._lock:
+                            self._compiled_episodes += 1
+                            self._last_compiled_at = time.time()
+                            self.save()
+                        return {"op": op, "rule": rule.to_dict()}
+            return None
+
+        # Case B: User switched tools for the same query -> candidate tool_redirect
+        q_hint = str((old_args or {}).get("query") or heard_text or "").strip()
+        stop = {"what", "who", "when", "where", "which", "current", "the", "is", "of", "in", "for", "and", "instead", "meant", "wait"}
+        kw = [w for w in _norm_tokens(q_hint) if w not in stop and len(w) >= 4][:3]
+        if kw:
+            pat = r"\b(" + "|".join(re.escape(w) for w in kw) + r")\b"
+            rule, op = self.upsert_rule(
+                kind="tool_redirect",
+                instruction=f"Redirect {old_t} queries matching ({', '.join(kw)}) to {new_t}.",
+                applies_to_tools=[old_t],
+                trigger_patterns=[pat],
+                action={"op": "redirect_tool", "to_tool": new_t},
+                source="tool_recovery",
+                status=None,
+                confidence=0.70,
+            )
+            with self._lock:
+                self._compiled_episodes += 1
+                self._last_compiled_at = time.time()
+                self.save()
+            return {"op": op, "rule": rule.to_dict()}
+        return None
 
     def record_outcome(self, rule_ids: Sequence[str], *, success: bool) -> List[str]:
         """Record success/failure feedback for applied rules and auto-demote harmful rules."""
@@ -1157,9 +1530,11 @@ class SymbolicWorldModel:
         return {
             "enabled": self.config.enabled,
             "profile": self.profile,
+            "scope_id": self.scope_id or None,
             "store_path": str(self.store_path),
             "compiler_model": self.config.compiler_model,
             "active_count": len(active),
+            "learned_count": sum(1 for r in active if r.source != "seed"),
             "candidate_count": len(cands),
             "demoted_count": len(demoted),
             "total_rules": len(all_r),
