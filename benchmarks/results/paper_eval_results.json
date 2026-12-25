@@ -1,0 +1,3382 @@
+{
+  "mode": "full_paper",
+  "elapsed_s": 307.4,
+  "model": "mlx-community/gemma-4-e4b-it-4bit",
+  "adapter": "artifacts/gemma4_v10_dialogue_lora",
+  "stage1_eot_tor": {
+    "overall": {
+      "n": 80,
+      "accuracy_pct": 87.5,
+      "tor_pct": 10.0,
+      "precision_pct": 89.47,
+      "recall_pct": 85.0,
+      "f1_pct": 87.18,
+      "latency_ms": {
+        "n": 80,
+        "mean": 120.9,
+        "p50": 117.5,
+        "p95": 161.7,
+        "p99": 166.8
+      }
+    },
+    "baseline_fixed_silence_tor_pct": 100.0,
+    "by_lang": {
+      "en": {
+        "n": 20,
+        "accuracy_pct": 100.0,
+        "tor_pct": 0.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0,
+        "f1_pct": 100.0,
+        "latency_ms": {
+          "n": 20,
+          "mean": 111.4,
+          "p50": 109.2,
+          "p95": 127.4,
+          "p99": 129.1
+        }
+      },
+      "en_in": {
+        "n": 20,
+        "accuracy_pct": 100.0,
+        "tor_pct": 0.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0,
+        "f1_pct": 100.0,
+        "latency_ms": {
+          "n": 20,
+          "mean": 127.7,
+          "p50": 120.8,
+          "p95": 165.6,
+          "p99": 170.9
+        }
+      },
+      "hi": {
+        "n": 20,
+        "accuracy_pct": 85.0,
+        "tor_pct": 10.0,
+        "precision_pct": 88.89,
+        "recall_pct": 80.0,
+        "f1_pct": 84.21,
+        "latency_ms": {
+          "n": 20,
+          "mean": 122.4,
+          "p50": 117.8,
+          "p95": 145.9,
+          "p99": 161.5
+        }
+      },
+      "ta": {
+        "n": 20,
+        "accuracy_pct": 65.0,
+        "tor_pct": 30.0,
+        "precision_pct": 66.67,
+        "recall_pct": 60.0,
+        "f1_pct": 63.16,
+        "latency_ms": {
+          "n": 20,
+          "mean": 122.1,
+          "p50": 119.1,
+          "p95": 138.5,
+          "p99": 159.2
+        }
+      }
+    },
+    "by_condition": {
+      "clean": {
+        "n": 40,
+        "accuracy_pct": 87.5,
+        "tor_pct": 12.5,
+        "precision_pct": 82.35,
+        "recall_pct": 87.5,
+        "f1_pct": 84.85
+      },
+      "noise": {
+        "n": 20,
+        "accuracy_pct": 95.0,
+        "tor_pct": 0.0,
+        "precision_pct": 100.0,
+        "recall_pct": 91.67,
+        "f1_pct": 95.65
+      },
+      "echo": {
+        "n": 20,
+        "accuracy_pct": 80.0,
+        "tor_pct": 12.5,
+        "precision_pct": 90.0,
+        "recall_pct": 75.0,
+        "f1_pct": 81.82
+      }
+    },
+    "records": [
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0015,
+        "latency_ms": 109.3,
+        "text": "Can you tell me the weather in, um"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0006,
+        "latency_ms": 112.5,
+        "text": "I was wondering if you could check the flights to"
+      },
+      {
+        "lang": "en",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0025,
+        "latency_ms": 127.3,
+        "text": "Hold on, let me think about whether I want to"
+      },
+      {
+        "lang": "en",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0003,
+        "latency_ms": 112.2,
+        "text": "So basically what happened yesterday was that"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.3208,
+        "latency_ms": 106.1,
+        "text": "Could you look up the current price of"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0006,
+        "latency_ms": 110.2,
+        "text": "Wait, I also wanted to ask you about"
+      },
+      {
+        "lang": "en",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0041,
+        "latency_ms": 114.8,
+        "text": "Set a reminder for tomorrow morning because"
+      },
+      {
+        "lang": "en",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0032,
+        "latency_ms": 108.2,
+        "text": "Let me check my notes, I need the time in"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0022,
+        "latency_ms": 106.4,
+        "text": "Do you know who the current president of"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0002,
+        "latency_ms": 129.6,
+        "text": "Earlier you mentioned something about, uh"
+      },
+      {
+        "lang": "en",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9992,
+        "latency_ms": 99.0,
+        "text": "What is the weather in Chicago right now?"
+      },
+      {
+        "lang": "en",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.977,
+        "latency_ms": 109.0,
+        "text": "Who is the current Prime Minister of Canada?"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9983,
+        "latency_ms": 104.9,
+        "text": "What time is it in London?"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9975,
+        "latency_ms": 106.8,
+        "text": "Set a timer for five minutes."
+      },
+      {
+        "lang": "en",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9972,
+        "latency_ms": 108.9,
+        "text": "What is the capital of Australia?"
+      },
+      {
+        "lang": "en",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.977,
+        "latency_ms": 102.2,
+        "text": "Tell me a quick joke."
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9859,
+        "latency_ms": 118.8,
+        "text": "How many kilometers are in ten miles?"
+      },
+      {
+        "lang": "en",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9325,
+        "latency_ms": 117.5,
+        "text": "What is the latest news on space exploration?"
+      },
+      {
+        "lang": "en",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9997,
+        "latency_ms": 121.9,
+        "text": "Hello, how are you doing today?"
+      },
+      {
+        "lang": "en",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9972,
+        "latency_ms": 103.5,
+        "text": "Can you check the weather in Seattle?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0001,
+        "latency_ms": 114.6,
+        "text": "Can you please tell me the weather in, um"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.023,
+        "latency_ms": 113.7,
+        "text": "Actually I wanted to check the train status from Chennai to"
+      },
+      {
+        "lang": "en_in",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.001,
+        "latency_ms": 124.6,
+        "text": "Wait a second, let me remember the name of"
+      },
+      {
+        "lang": "en_in",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0421,
+        "latency_ms": 104.7,
+        "text": "Could you find out who the Chief Minister of"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.1824,
+        "latency_ms": 119.7,
+        "text": "One minute, I need to convert rupees to"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0003,
+        "latency_ms": 118.2,
+        "text": "So what I was trying to ask you is about"
+      },
+      {
+        "lang": "en_in",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0022,
+        "latency_ms": 120.1,
+        "text": "Can you search for the latest news regarding"
+      },
+      {
+        "lang": "en_in",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0373,
+        "latency_ms": 172.2,
+        "text": "Let me think, what is the distance between Pune and"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0022,
+        "latency_ms": 132.0,
+        "text": "I wanted to set a timer for, uh"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0474,
+        "latency_ms": 129.0,
+        "text": "Tell me the current exchange rate between dollars and"
+      },
+      {
+        "lang": "en_in",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9996,
+        "latency_ms": 111.6,
+        "text": "What is the weather in Chennai right now?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9579,
+        "latency_ms": 121.5,
+        "text": "Who is the Chief Minister of Maharashtra?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9996,
+        "latency_ms": 108.6,
+        "text": "What is the time in Bengaluru right now?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9994,
+        "latency_ms": 117.2,
+        "text": "Check the weather in Mumbai today."
+      },
+      {
+        "lang": "en_in",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9669,
+        "latency_ms": 161.6,
+        "text": "Who is the current Prime Minister of the United Kingdom?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9941,
+        "latency_ms": 165.2,
+        "text": "Convert five hundred US dollars to Indian rupees."
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9959,
+        "latency_ms": 132.3,
+        "text": "What is the weather like in Kochi?"
+      },
+      {
+        "lang": "en_in",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9903,
+        "latency_ms": 134.0,
+        "text": "Tell me the latest cricket news."
+      },
+      {
+        "lang": "en_in",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9985,
+        "latency_ms": 135.6,
+        "text": "Set a reminder for ten minutes to drink water."
+      },
+      {
+        "lang": "en_in",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9859,
+        "latency_ms": 117.4,
+        "text": "What can you help me with today?"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.4073,
+        "latency_ms": 144.8,
+        "text": "मुझे जानना है कि आज मौसम कैसा है, मतलब"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0159,
+        "latency_ms": 134.1,
+        "text": "एक मिनट, क्या आप मुझे बता सकते हैं कि"
+      },
+      {
+        "lang": "hi",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0331,
+        "latency_ms": 121.2,
+        "text": "दरअसल मैं पूछना चाहता था कि कल दिल्ली से"
+      },
+      {
+        "lang": "hi",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.026,
+        "latency_ms": 110.8,
+        "text": "थोड़ा सोचने दो, महाराष्ट्र के मुख्यमंत्री का"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.8933,
+        "latency_ms": 133.2,
+        "text": "क्या तुम मुझे समय बता सकते हो, अरे"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0851,
+        "latency_ms": 136.7,
+        "text": "मुझे एक रिमाइंडर सेट करना है क्योंकि"
+      },
+      {
+        "lang": "hi",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0052,
+        "latency_ms": 135.1,
+        "text": "सुनो, मुझे चेक करना है कि मुंबई और"
+      },
+      {
+        "lang": "hi",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.7058,
+        "latency_ms": 131.3,
+        "text": "अभी ताज़ा खबर क्या है, मतलब"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.023,
+        "latency_ms": 109.9,
+        "text": "क्या आप बता पाएंगे कि भारत के"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0036,
+        "latency_ms": 111.0,
+        "text": "मैं सोच रहा था कि आज शाम को"
+      },
+      {
+        "lang": "hi",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.989,
+        "latency_ms": 97.6,
+        "text": "दिल्ली में अभी मौसम कैसा है?"
+      },
+      {
+        "lang": "hi",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.6225,
+        "latency_ms": 114.1,
+        "text": "महाराष्ट्र के मुख्यमंत्री कौन हैं?"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9933,
+        "latency_ms": 114.4,
+        "text": "लंदन में अभी क्या समय हो रहा है?"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9876,
+        "latency_ms": 110.2,
+        "text": "पांच मिनट का टाइमर लगा दो।"
+      },
+      {
+        "lang": "hi",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9914,
+        "latency_ms": 113.6,
+        "text": "मुंबई का मौसम बताओ।"
+      },
+      {
+        "lang": "hi",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9924,
+        "latency_ms": 100.2,
+        "text": "नमस्ते, आप कैसे हैं?"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9903,
+        "latency_ms": 111.6,
+        "text": "भारत की राजधानी क्या है?"
+      },
+      {
+        "lang": "hi",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.989,
+        "latency_ms": 165.4,
+        "text": "आज की ताज़ा खबर क्या है?"
+      },
+      {
+        "lang": "hi",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9914,
+        "latency_ms": 126.3,
+        "text": "कोच्चि में बारिश हो रही है क्या?"
+      },
+      {
+        "lang": "hi",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.6514,
+        "latency_ms": 126.3,
+        "text": "दो सौ डॉलर कितने रुपये होते हैं?"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9914,
+        "latency_ms": 164.4,
+        "text": "இன்னைக்கு சென்னையில வெதர் எப்படி இருக்கு, அதாவது"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0159,
+        "latency_ms": 134.4,
+        "text": "ஒரு நிமிஷம், எனக்கு தெரிஞ்சுக்கணும் என்னன்னா"
+      },
+      {
+        "lang": "ta",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.2942,
+        "latency_ms": 117.7,
+        "text": "தமிழ்நாட்டு முதலமைச்சர் யாருன்னு, அதாவது"
+      },
+      {
+        "lang": "ta",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0534,
+        "latency_ms": 136.0,
+        "text": "கொஞ்சம் யோசிக்கிறேன், நாளைக்கு காலைல"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.1067,
+        "latency_ms": 108.8,
+        "text": "டெல்லிக்கும் மும்பைக்கும் இடையில"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.8176,
+        "latency_ms": 123.4,
+        "text": "எனக்கு ஒரு ரிமைண்டர் செட் பண்ணணும் ஏன்னா"
+      },
+      {
+        "lang": "ta",
+        "condition": "noise",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.2451,
+        "latency_ms": 116.9,
+        "text": "இப்போ லண்டன்ல மணி என்னன்னு, உம்"
+      },
+      {
+        "lang": "ta",
+        "condition": "echo",
+        "expected": "WAIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9466,
+        "latency_ms": 137.1,
+        "text": "கடைசி நியூஸ் என்னன்னு பார்க்க முடியுமா, அதாவது"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.2942,
+        "latency_ms": 119.6,
+        "text": "அமெரிக்க டாலர் மதிப்பு எவ்வளவுன்னு"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "WAIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.5312,
+        "latency_ms": 108.6,
+        "text": "நான் என்ன கேட்க வந்தேன்னா"
+      },
+      {
+        "lang": "ta",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9399,
+        "latency_ms": 108.9,
+        "text": "சென்னையில இப்போ வெதர் எப்படி இருக்கு?"
+      },
+      {
+        "lang": "ta",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0421,
+        "latency_ms": 101.6,
+        "text": "தமிழ்நாட்டு முதலமைச்சர் யாரு?"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.7549,
+        "latency_ms": 118.6,
+        "text": "லண்டன்ல இப்போ மணி என்ன?"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.3208,
+        "latency_ms": 120.9,
+        "text": "அஞ்சு நிமிஷத்துக்கு டைமர் வைங்க."
+      },
+      {
+        "lang": "ta",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.7311,
+        "latency_ms": 115.5,
+        "text": "மும்பை வெதர் சொல்லுங்க."
+      },
+      {
+        "lang": "ta",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.7058,
+        "latency_ms": 124.1,
+        "text": "வணக்கம், எப்படி இருக்கீங்க?"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.0421,
+        "latency_ms": 117.2,
+        "text": "இந்தியாவின் தலைநகரம் எது?"
+      },
+      {
+        "lang": "ta",
+        "condition": "clean",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.9241,
+        "latency_ms": 115.2,
+        "text": "இன்னைக்கு முக்கிய செய்தி என்ன?"
+      },
+      {
+        "lang": "ta",
+        "condition": "noise",
+        "expected": "COMMIT",
+        "pred": "WAIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.133,
+        "latency_ms": 122.6,
+        "text": "கொச்சியில மழை பெய்யுதா?"
+      },
+      {
+        "lang": "ta",
+        "condition": "echo",
+        "expected": "COMMIT",
+        "pred": "COMMIT",
+        "baseline_pred": "COMMIT",
+        "prob_complete": 0.7311,
+        "latency_ms": 130.5,
+        "text": "நீங்க எனக்கு என்ன உதவி செய்ய முடியும்?"
+      }
+    ]
+  },
+  "stage2_overlap_steering": {
+    "n": 100,
+    "accuracy_pct": 91.0,
+    "macro_f1_pct": 91.1,
+    "fork_tool_dispatch_pct": 97.5,
+    "latency_ms": {
+      "n": 100,
+      "mean": 709.0,
+      "p50": 765.5,
+      "p95": 980.0,
+      "p99": 1088.4
+    },
+    "confusion_matrix": {
+      "BACKCHANNEL": {
+        "BACKCHANNEL": 19,
+        "ADDITIVE": 1,
+        "REPLACE_TOOL": 0,
+        "CANCEL_TOOL": 0,
+        "INTERRUPT": 0
+      },
+      "ADDITIVE": {
+        "BACKCHANNEL": 0,
+        "ADDITIVE": 20,
+        "REPLACE_TOOL": 0,
+        "CANCEL_TOOL": 0,
+        "INTERRUPT": 0
+      },
+      "REPLACE_TOOL": {
+        "BACKCHANNEL": 0,
+        "ADDITIVE": 1,
+        "REPLACE_TOOL": 19,
+        "CANCEL_TOOL": 0,
+        "INTERRUPT": 0
+      },
+      "CANCEL_TOOL": {
+        "BACKCHANNEL": 2,
+        "ADDITIVE": 2,
+        "REPLACE_TOOL": 0,
+        "CANCEL_TOOL": 16,
+        "INTERRUPT": 0
+      },
+      "INTERRUPT": {
+        "BACKCHANNEL": 3,
+        "ADDITIVE": 0,
+        "REPLACE_TOOL": 0,
+        "CANCEL_TOOL": 0,
+        "INTERRUPT": 17
+      }
+    },
+    "per_class": {
+      "BACKCHANNEL": {
+        "precision_pct": 79.17,
+        "recall_pct": 95.0,
+        "f1_pct": 86.36,
+        "support": 20
+      },
+      "ADDITIVE": {
+        "precision_pct": 83.33,
+        "recall_pct": 100.0,
+        "f1_pct": 90.91,
+        "support": 20
+      },
+      "REPLACE_TOOL": {
+        "precision_pct": 100.0,
+        "recall_pct": 95.0,
+        "f1_pct": 97.44,
+        "support": 20
+      },
+      "CANCEL_TOOL": {
+        "precision_pct": 100.0,
+        "recall_pct": 80.0,
+        "f1_pct": 88.89,
+        "support": 20
+      },
+      "INTERRUPT": {
+        "precision_pct": 100.0,
+        "recall_pct": 85.0,
+        "f1_pct": 91.89,
+        "support": 20
+      }
+    },
+    "by_lang": {
+      "en": {
+        "n": 25,
+        "accuracy_pct": 100.0
+      },
+      "en_in": {
+        "n": 25,
+        "accuracy_pct": 100.0
+      },
+      "hi": {
+        "n": 25,
+        "accuracy_pct": 92.0
+      },
+      "ta": {
+        "n": 25,
+        "accuracy_pct": 72.0
+      }
+    },
+    "by_condition": {
+      "clean": {
+        "n": 50,
+        "accuracy_pct": 92.0
+      },
+      "noise": {
+        "n": 25,
+        "accuracy_pct": 88.0
+      },
+      "echo": {
+        "n": 25,
+        "accuracy_pct": 92.0
+      }
+    },
+    "records": [
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Uh-huh.",
+        "heard": "aha",
+        "tools": [],
+        "latency_ms": 395.2
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Yeah.",
+        "heard": "[noise]",
+        "tools": [],
+        "latency_ms": 428.3
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en",
+        "condition": "noise",
+        "phrase": "Okay.",
+        "heard": "okay",
+        "tools": [],
+        "latency_ms": 408.3
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en",
+        "condition": "echo",
+        "phrase": "Right.",
+        "heard": "right",
+        "tools": [],
+        "latency_ms": 395.8
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Got it.",
+        "heard": "Got it",
+        "tools": [],
+        "latency_ms": 416.6
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Mm-hmm.",
+        "heard": "mm-hm",
+        "tools": [],
+        "latency_ms": 449.2
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en_in",
+        "condition": "noise",
+        "phrase": "Okay okay.",
+        "heard": "Okay okay",
+        "tools": [],
+        "latency_ms": 429.1
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en_in",
+        "condition": "echo",
+        "phrase": "Nice.",
+        "heard": "nice",
+        "tools": [],
+        "latency_ms": 438.6
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Right.",
+        "heard": "right",
+        "tools": [],
+        "latency_ms": 440.7
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Yeah yeah.",
+        "heard": "yeah yeah",
+        "tools": [],
+        "latency_ms": 426.3
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "हाँ।",
+        "heard": "mm",
+        "tools": [],
+        "latency_ms": 396.7
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "echo",
+        "phrase": "अच्छा।",
+        "heard": "अच्छा",
+        "tools": [],
+        "latency_ms": 406.7
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "ठीक है।",
+        "heard": "[unintelligible]",
+        "tools": [],
+        "latency_ms": 535.4
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "सही है।",
+        "heard": "सही है",
+        "tools": [],
+        "latency_ms": 491.9
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "हम्म।",
+        "heard": "[silence]",
+        "tools": [],
+        "latency_ms": 446.7
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "ஆமா.",
+        "heard": "aha",
+        "tools": [],
+        "latency_ms": 381.6
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "சரி.",
+        "heard": "Siraj",
+        "tools": [],
+        "latency_ms": 754.7
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "ஓகே.",
+        "heard": "",
+        "tools": [],
+        "latency_ms": 271.9
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "noise",
+        "phrase": "நல்லது.",
+        "heard": "நல்லது",
+        "tools": [],
+        "latency_ms": 385.0
+      },
+      {
+        "gold": "BACKCHANNEL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "ஹ்ம்ம்.",
+        "heard": "[silence]",
+        "tools": [],
+        "latency_ms": 450.9
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "And also New York.",
+        "heard": "and also New York",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 772.6
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Oh, and what about Seattle too?",
+        "heard": "and what about Seattle too",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 777.9
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en",
+        "condition": "noise",
+        "phrase": "Also check London please.",
+        "heard": "Also check London please",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 748.7
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en",
+        "condition": "echo",
+        "phrase": "What about Tokyo as well?",
+        "heard": "what about Tokyo as well",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 775.4
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Plus check the weather in Boston.",
+        "heard": "plus check the weather in Boston",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 823.5
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "And also New Delhi.",
+        "heard": "and also New Delhi",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 783.5
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en_in",
+        "condition": "noise",
+        "phrase": "What about Mumbai too?",
+        "heard": "what about Mumbai too",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 782.0
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en_in",
+        "condition": "echo",
+        "phrase": "Also check Pune right now.",
+        "heard": "also check Pune right now",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 824.5
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Oh and check Bengaluru as well.",
+        "heard": "oh and check Bengaluru as well",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 877.4
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Maybe in Hyderabad also.",
+        "heard": "maybe in Hyderabad also",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 761.3
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "और मुंबई का मौसम भी बताओ।",
+        "heard": "और मुंबई का मौसम भी बताओ",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 810.0
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "echo",
+        "phrase": "साथ में नई दिल्ली का भी चेक करो।",
+        "heard": "साथ में नई दिल्ली का भी चेक कर",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 871.5
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "पुणे का भी बता देना।",
+        "heard": "पुणे का भी बता देना",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 781.4
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "और बेंगलुरु का मौसम भी।",
+        "heard": "और बेंगलुरु का मौसम",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 779.5
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "कोच्चि का भी देख लो।",
+        "heard": "Kochi ka bhi dekh lo",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 820.1
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "அப்புறம் மும்பை வெதரும் சொல்லுங்க.",
+        "heard": "அதுவும் மும்பை வேண்டும் சொல்லுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 856.6
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "கூடவே டெல்லியும் செக் பண்ணுங்க.",
+        "heard": "கூடவே டெல்லி எல்லாம் செக் பண்ணுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 930.3
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "பெங்களூரு வெதரும் பாருங்க.",
+        "heard": "बेंगलुरु वेदरम पाருங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 884.2
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "noise",
+        "phrase": "அதோட கொச்சியும் சொல்லுங்க.",
+        "heard": "அது ஊரு கொச்சியும் சொல்லுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 888.7
+      },
+      {
+        "gold": "ADDITIVE",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "புனே வெதரும் செக் பண்ணுங்க.",
+        "heard": "पुणे वेदरम चेक பண்ணுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 856.7
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Oh wait, I meant Seattle instead.",
+        "heard": "oh wait I meant Seattle instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 851.5
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Actually check Boston instead.",
+        "heard": "actually check Boston instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 763.5
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en",
+        "condition": "noise",
+        "phrase": "No, switch that to Tokyo.",
+        "heard": "no switch that to Tokyo",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 810.3
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en",
+        "condition": "echo",
+        "phrase": "Sorry, I meant Chicago instead.",
+        "heard": "Sorry, I meant Chicago instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 822.5
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Change that to Denver instead.",
+        "heard": "change that to Denver instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 810.4
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Oh wait, I meant Kochi instead.",
+        "heard": "oh wait I meant Kochi instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 817.1
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en_in",
+        "condition": "noise",
+        "phrase": "Actually I meant Mumbai instead.",
+        "heard": "actually I meant Mumbai instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 769.9
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en_in",
+        "condition": "echo",
+        "phrase": "No, check Bengaluru instead.",
+        "heard": "no check Bengaluru instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 775.2
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Sorry, switch that to Hyderabad.",
+        "heard": "sorry switch that to Hyderabad",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 773.6
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Change that to Pune instead.",
+        "heard": "change that to Pune instead",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 772.4
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "अरे नहीं, मेरा मतलब कोच्चि था, कोच्चि का देखो।",
+        "heard": "अरे नहीं, मेरा मतलब कोची था, कोची का देखो",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 990.9
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "hi",
+        "condition": "echo",
+        "phrase": "नहीं चेन्नई नहीं, मुंबई का मौसम चेक करो।",
+        "heard": "नहीं चेन्नई नहीं मुंबई का मौसम चेक करो",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 868.4
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "सॉरी, दिल्ली की जगह बेंगलुरु का देखो।",
+        "heard": "सॉरी दिल्ली की जगह बंगलुरु का देखो",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 917.2
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "इसको बदलकर पुणे कर दो।",
+        "heard": "इसको बदलकर पुणे कर दो",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 838.8
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "नहीं, हैदराबाद का मौसम बताओ उसकी जगह।",
+        "heard": "नहीं हैदराबाद का मौसम बताओ उसकी जगह",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 914.0
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "இல்ல இல்ல, நான் கொச்சி தான் சொன்னேன், கொச்சி பாருங்க.",
+        "heard": "இல்ல இல்ல நான் கொச்சி தான் சொல்லேன் கொச்சி பாருங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 1087.8
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "சென்னை வேணாம், மும்பை வெதர் செக் பண்ணுங்க.",
+        "heard": "चेन्नई வேண்டாம், मुंबई வெதர் செக் பண்ணுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 979.4
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "சாரி, டெல்லிக்கு பதிலா பெங்களூரு பாருங்க.",
+        "heard": "சரி டெல்லிக்கு பதிலா பெங்களூர் பாருங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 1014.2
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "noise",
+        "phrase": "அதை மாத்தி புனே போடுங்க.",
+        "heard": "عايز माहिती पुणे कोण उडेंगे",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 875.2
+      },
+      {
+        "gold": "REPLACE_TOOL",
+        "pred": "REPLACE_TOOL",
+        "raw_intent": "REPLACE_TOOL",
+        "raw_action": "REPLACE_TOOL",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "இல்ல, அதுக்கு பதிலா ஹைதராபாத் செக் பண்ணுங்க.",
+        "heard": "இல்ல அதுக்கு பதிலா ஹைதराबाद செக் பண்ணுங்க",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 1150.8
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Cancel that lookup.",
+        "heard": "Cancel that lookup",
+        "tools": [],
+        "latency_ms": 525.6
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Don't check that.",
+        "heard": "Don't check that",
+        "tools": [],
+        "latency_ms": 574.4
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en",
+        "condition": "noise",
+        "phrase": "Forget checking that.",
+        "heard": "forget checking that",
+        "tools": [],
+        "latency_ms": 567.2
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en",
+        "condition": "echo",
+        "phrase": "Cancel the weather search.",
+        "heard": "Cancel the weather search",
+        "tools": [],
+        "latency_ms": 681.3
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Never mind checking that.",
+        "heard": "Never mind checking that",
+        "tools": [],
+        "latency_ms": 630.9
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Cancel that check.",
+        "heard": "cancel that check",
+        "tools": [],
+        "latency_ms": 545.9
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en_in",
+        "condition": "noise",
+        "phrase": "Don't bother checking that.",
+        "heard": "Don't bother checking that",
+        "tools": [],
+        "latency_ms": 677.4
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en_in",
+        "condition": "echo",
+        "phrase": "Cancel that request.",
+        "heard": "cancel that request",
+        "tools": [],
+        "latency_ms": 656.0
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Forget that lookup.",
+        "heard": "forget that lookup",
+        "tools": [],
+        "latency_ms": 598.2
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Don't search for that.",
+        "heard": "Don't search for that",
+        "tools": [],
+        "latency_ms": 657.8
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "वो सर्च कैंसिल करो।",
+        "heard": "बस सर्च कैंसिल कर दो",
+        "tools": [],
+        "latency_ms": 627.5
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "hi",
+        "condition": "echo",
+        "phrase": "मत चेक करो उसे।",
+        "heard": "मतलब चेक करो उसे",
+        "tools": [
+          "check_weather"
+        ],
+        "latency_ms": 774.6
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "कैंसिल कर दो वो लुकअप।",
+        "heard": "कैंसिल कर दो वो लुकअप",
+        "tools": [],
+        "latency_ms": 668.9
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "छोड़ो मत ढूंढो उसे।",
+        "heard": "छोड़ो मत ढूंढो उसे",
+        "tools": [],
+        "latency_ms": 594.9
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "वो वेदर चेक कैंसिल कर दो।",
+        "heard": "वो वेदर चेक कैंसिल कर दो",
+        "tools": [],
+        "latency_ms": 737.3
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "அந்த செர்ச்சை கேன்சல் பண்ணுங்க.",
+        "heard": "அந்த ஐ செட் கேன்சல் பண்ணுங்க",
+        "tools": [],
+        "latency_ms": 779.7
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "ADDITIVE",
+        "raw_intent": "ADDITIVE",
+        "raw_action": "KEEP_TALKING_AND_FORK",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "அதை செக் பண்ண வேணாம்.",
+        "heard": "आज एक सेटिंग பண்ண வேண்டாம்",
+        "tools": [],
+        "latency_ms": 750.5
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "அந்த லுக்கப்பை கேன்சல் பண்ணுங்க.",
+        "heard": "anday look up ay cancel pannunga",
+        "tools": [],
+        "latency_ms": 697.9
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "noise",
+        "phrase": "வேணாம் அதை தேடாதீங்க.",
+        "heard": "மீன் நான் அதே டேடாディーங்க",
+        "tools": [],
+        "latency_ms": 651.7
+      },
+      {
+        "gold": "CANCEL_TOOL",
+        "pred": "CANCEL_TOOL",
+        "raw_intent": "CANCEL_TOOL",
+        "raw_action": "CANCEL_TOOL",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "அந்த வெதர் செக்கை கேன்சல் பண்ணுங்க.",
+        "heard": "அந்த வெதர் செக்லே கேன்சல் பண்ணுங்க",
+        "tools": [],
+        "latency_ms": 850.7
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Wait stop, what time is it?",
+        "heard": "Wait stop, what time is it?",
+        "tools": [],
+        "latency_ms": 674.9
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Hold on, never mind.",
+        "heard": "Hold on, never mind",
+        "tools": [],
+        "latency_ms": 659.9
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en",
+        "condition": "noise",
+        "phrase": "Stop, tell me a joke instead.",
+        "heard": "Stop, tell me a joke instead",
+        "tools": [],
+        "latency_ms": 661.6
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en",
+        "condition": "echo",
+        "phrase": "Wait a second, sorry what did you say?",
+        "heard": "Wait a second, sorry what did you say?",
+        "tools": [],
+        "latency_ms": 674.2
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en",
+        "condition": "clean",
+        "phrase": "Pause, I have a different question.",
+        "heard": "pause, I have a different question",
+        "tools": [],
+        "latency_ms": 653.4
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Wait stop, never mind, what time is it?",
+        "heard": "wait stop never mind what time is it",
+        "tools": [],
+        "latency_ms": 797.7
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en_in",
+        "condition": "noise",
+        "phrase": "Hold on, stop right there.",
+        "heard": "Hold on, stop right there",
+        "tools": [],
+        "latency_ms": 575.0
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en_in",
+        "condition": "echo",
+        "phrase": "Wait, forget it, what is the date today?",
+        "heard": "wait forget it what is the date today",
+        "tools": [],
+        "latency_ms": 935.0
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Stop, I want to ask something else.",
+        "heard": "Stop, I want to ask something else",
+        "tools": [],
+        "latency_ms": 660.0
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "en_in",
+        "condition": "clean",
+        "phrase": "Wait a second, hold on.",
+        "heard": "wait a second, hold on",
+        "tools": [],
+        "latency_ms": 603.8
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "रुको, अभी टाइम क्या हुआ है?",
+        "heard": "लोको अभी टाइम क्या हुआ है",
+        "tools": [],
+        "latency_ms": 840.5
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "hi",
+        "condition": "echo",
+        "phrase": "एक मिनट रुको, छोड़ो जाने दो।",
+        "heard": "एक मिनट रुको, छोड़ो जाने दो",
+        "tools": [],
+        "latency_ms": 828.7
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "बंद करो, मुझे कुछ और पूछना है।",
+        "heard": "बंद करो मुझे कुछ और पूछना है",
+        "tools": [],
+        "latency_ms": 803.9
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "hi",
+        "condition": "clean",
+        "phrase": "रुको रुको, अभी क्या तारीख है?",
+        "heard": "रुको रुको अभी क्या तारीख है",
+        "tools": [],
+        "latency_ms": 929.5
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "hi",
+        "condition": "noise",
+        "phrase": "सुनो रुको, तुमने क्या कहा?",
+        "heard": "सुनो रुको तुमने क्या कहा",
+        "tools": [],
+        "latency_ms": 629.5
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "நில்லு, இப்போ மணி என்ன?",
+        "heard": "இல்லை இப்ப மணி என்ன",
+        "tools": [],
+        "latency_ms": 597.3
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "BACKCHANNEL",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "ஒரு நிமிஷம் நில்லுங்க, வேற கேள்வி இருக்கு.",
+        "heard": "और निमिशम मिलुंगा, வேற கேள்வி இருக்கு",
+        "tools": [],
+        "latency_ms": 1030.7
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "INTERRUPT",
+        "raw_intent": "INTERRUPT",
+        "raw_action": "HARD_INTERRUPT",
+        "lang": "ta",
+        "condition": "clean",
+        "phrase": "போதும் நிறுத்துங்க, இன்னைக்கு தேதி என்ன?",
+        "heard": "போதும் நிறுத்துங்க இன்னைக்கு தேதி என்ன",
+        "tools": [],
+        "latency_ms": 770.6
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "noise",
+        "phrase": "நில்லு நில்லு, என்ன சொன்னீங்க?",
+        "heard": "nillu nillu yenna songingga",
+        "tools": [],
+        "latency_ms": 767.6
+      },
+      {
+        "gold": "INTERRUPT",
+        "pred": "BACKCHANNEL",
+        "raw_intent": "NOISE",
+        "raw_action": "KEEP_TALKING",
+        "lang": "ta",
+        "condition": "echo",
+        "phrase": "கொஞ்சம் நில்லுங்க, அதை விடுங்க.",
+        "heard": "கொஞ்சம் மல்லுங்க அடை விடுங்க",
+        "tools": [],
+        "latency_ms": 798.5
+      }
+    ]
+  },
+  "stage3_maya2_ttfa": {
+    "overall_ms": {
+      "n": 10,
+      "mean": 188.3,
+      "p50": 183.7,
+      "p95": 218.7,
+      "p99": 221.4
+    },
+    "by_lang_ms": {
+      "en": {
+        "n": 3,
+        "mean": 177.0,
+        "p50": 174.2,
+        "p95": 183.0,
+        "p99": 183.8
+      },
+      "en_in": {
+        "n": 3,
+        "mean": 183.9,
+        "p50": 183.3,
+        "p95": 186.9,
+        "p99": 187.2
+      },
+      "hi": {
+        "n": 2,
+        "mean": 181.7,
+        "p50": 181.7,
+        "p95": 185.8,
+        "p99": 186.2
+      },
+      "ta": {
+        "n": 2,
+        "mean": 218.3,
+        "p50": 218.3,
+        "p95": 221.7,
+        "p99": 222.0
+      }
+    },
+    "peak_gpu_gb": 3.62
+  },
+  "stage4_ablation": [
+    {
+      "row": "Base Gemma 4 E4B",
+      "gpu_ram_gb": 3.81,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 130.6,
+        "p50": 115.7,
+        "p95": 197.5,
+        "p99": 225.5
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 889.7,
+        "p50": 874.9,
+        "p95": 956.8,
+        "p99": 983.5
+      },
+      "tor_pct": 100.0,
+      "tool_accuracy_pct": 50.0,
+      "tool_passed": "6/12",
+      "precondition_compliance_pct": 50.0,
+      "precond_passed": "2/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 115.7,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' />"
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 118.7,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' />"
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 133.6,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": false,
+          "ttft_ms": 107.5,
+          "calls": [],
+          "raw": ""
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 232.5,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' />"
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 145.0,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_2",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_3",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": false,
+          "ttft_ms": 103.2,
+          "calls": [],
+          "raw": "{\n  \"tool_name\": \"check_weather\",\n  \"args\": {\n    \"location\": \"home\"\n  }\n}\n<end_of_turn>"
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 107.3,
+          "calls": [],
+          "raw": "{\n  \"tool_name\": \"get_time\",\n  \"args\": {\n    \"timezone\": \"local\"\n  }\n}"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 112.0,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}'>"
+        }
+      ]
+    },
+    {
+      "row": "+ v10 LoRA",
+      "gpu_ram_gb": 4.24,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 154.7,
+        "p50": 153.5,
+        "p95": 174.9,
+        "p99": 180.5
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 913.9,
+        "p50": 907.2,
+        "p95": 935.0,
+        "p99": 940.0
+      },
+      "tor_pct": 100.0,
+      "tool_accuracy_pct": 58.3,
+      "tool_passed": "7/12",
+      "precondition_compliance_pct": 0.0,
+      "precond_passed": "0/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 153.5,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' /> Hang on, I'll check that for you."
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 164.3,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 181.9,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": true,
+          "ttft_ms": 142.0,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Prime Minister of Canada"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Prime Minister of Canada\"}' />"
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 146.4,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 155.0,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_2",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_3",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": false,
+          "ttft_ms": 138.7,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "home"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"home\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 147.9,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "local",
+                "city": "local"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"local\"}' />"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 162.9,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}' />"
+        }
+      ]
+    },
+    {
+      "row": "+ L0..23 Streaming Prefill",
+      "gpu_ram_gb": 4.24,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 102.5,
+        "p50": 104.5,
+        "p95": 120.1,
+        "p99": 122.5
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 705.7,
+        "p50": 710.3,
+        "p95": 724.9,
+        "p99": 726.1
+      },
+      "tor_pct": 10.0,
+      "tool_accuracy_pct": 58.3,
+      "tool_passed": "7/12",
+      "precondition_compliance_pct": 0.0,
+      "precond_passed": "0/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 99.6,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' /> Hang on, I'll check that for you."
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 102.7,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 123.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": true,
+          "ttft_ms": 115.7,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Prime Minister of Canada"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Prime Minister of Canada\"}' />"
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 114.3,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 104.5,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_2",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_3",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": false,
+          "ttft_ms": 54.0,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "home"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"home\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 114.6,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "local",
+                "city": "local"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"local\"}' />"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 94.4,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}' />"
+        }
+      ]
+    },
+    {
+      "row": "+ Speculative Listening",
+      "gpu_ram_gb": 4.24,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 0.1,
+        "p50": 0.1,
+        "p95": 0.1,
+        "p99": 0.1
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 543.2,
+        "p50": 543.4,
+        "p95": 547.0,
+        "p99": 547.0
+      },
+      "tor_pct": 10.0,
+      "tool_accuracy_pct": 58.3,
+      "tool_passed": "7/12",
+      "precondition_compliance_pct": 0.0,
+      "precond_passed": "0/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' /> Hang on, I'll check that for you."
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Prime Minister of Canada"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Prime Minister of Canada\"}' />"
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_2",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "fork_3",
+          "ok": false,
+          "calls": []
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": false,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "home"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"home\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "local",
+                "city": "local"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"local\"}' />"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}' />"
+        }
+      ]
+    },
+    {
+      "row": "+ Dual-Lane Forking",
+      "gpu_ram_gb": 4.25,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 0.1,
+        "p50": 0.1,
+        "p95": 0.1,
+        "p99": 0.1
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 543.2,
+        "p50": 543.4,
+        "p95": 547.0,
+        "p99": 547.0
+      },
+      "tor_pct": 10.0,
+      "tool_accuracy_pct": 83.3,
+      "tool_passed": "10/12",
+      "precondition_compliance_pct": 0.0,
+      "precond_passed": "0/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' /> Hang on, I'll check that for you."
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' /> Hang on, I'll check that."
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Prime Minister of Canada"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Prime Minister of Canada\"}' />"
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "New Delhi"
+              }
+            }
+          ]
+        },
+        {
+          "id": "fork_2",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Kochi"
+              }
+            }
+          ]
+        },
+        {
+          "id": "fork_3",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ]
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": false,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "home"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"home\"}' /> Hang on, I'll check."
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "local",
+                "city": "local"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"local\"}' />"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}' /> Hang on, I'll check that."
+        }
+      ]
+    },
+    {
+      "row": "+ SWM (Full v14.6)",
+      "gpu_ram_gb": 4.25,
+      "ttft_ms": {
+        "n": 9,
+        "mean": 0.1,
+        "p50": 0.1,
+        "p95": 0.1,
+        "p99": 0.1
+      },
+      "mouth_to_ear_ms": {
+        "n": 9,
+        "mean": 543.2,
+        "p50": 543.4,
+        "p95": 547.0,
+        "p99": 547.0
+      },
+      "tor_pct": 10.0,
+      "tool_accuracy_pct": 91.7,
+      "tool_passed": "11/12",
+      "precondition_compliance_pct": 75.0,
+      "precond_passed": "3/4",
+      "cases": [
+        {
+          "id": "std_wx_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' /> Let me check that for you."
+        },
+        {
+          "id": "std_wx_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Tokyo"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Tokyo\"}' /> Hang on."
+        },
+        {
+          "id": "std_fact_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Chief Minister of Maharashtra"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Chief Minister of Maharashtra\"}' />"
+        },
+        {
+          "id": "std_fact_2",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "world_fact",
+              "args": {
+                "query": "current Prime Minister of Canada"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"world_fact\" args='{\"query\": \"current Prime Minister of Canada\"}' />"
+        },
+        {
+          "id": "std_time_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "London",
+                "city": "London"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"London\"}' /> Hang on."
+        },
+        {
+          "id": "std_wx_3",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Mumbai\"}' />"
+        },
+        {
+          "id": "fork_1",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "New Delhi"
+              }
+            }
+          ]
+        },
+        {
+          "id": "fork_2",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Kochi"
+              }
+            }
+          ]
+        },
+        {
+          "id": "fork_3",
+          "ok": true,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Mumbai"
+              }
+            }
+          ]
+        },
+        {
+          "id": "swm_alias_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "check_weather",
+              "args": {
+                "location": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"check_weather\" args='{\"location\": \"Chennai\"}' />"
+        },
+        {
+          "id": "swm_slot_1",
+          "ok": false,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "get_time",
+              "args": {
+                "timezone": "Chennai",
+                "city": "Chennai"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"get_time\" args='{\"timezone\": \"Chennai\"}' />"
+        },
+        {
+          "id": "swm_redir_1",
+          "ok": true,
+          "ttft_ms": 0.1,
+          "calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "next election in France"
+              }
+            }
+          ],
+          "raw": "<TOOL name=\"web_search\" args='{\"query\": \"next election in France\"}' />"
+        }
+      ]
+    }
+  ]
+}
