@@ -6,67 +6,154 @@
   <title>Gemma 4 E4B v14 — Full-Duplex Voice Agent</title>
   <style>
     :root {
-      --bg: #070b12;
-      --card: #0f1623;
-      --panel: #0a101b;
-      --border: #1e293b;
-      --accent: #38bdf8;
-      --accent2: #818cf8;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --danger: #f87171;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
+      --bg: #f6f7fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --surface-muted: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.09);
+      --border-strong: rgba(15, 23, 42, 0.15);
+      --ink: #0f172a;
+      --ink-secondary: #475569;
+      --ink-muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --violet: #6366f1;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --rose: #dc2626;
+      --rose-soft: #fef2f2;
+      --shadow-card: 0 24px 60px -24px rgba(15, 23, 42, 0.14), 0 4px 16px -4px rgba(15, 23, 42, 0.05);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
     }
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+
+    * {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+    }
+
     body {
       margin: 0;
       min-height: 100vh;
-      background: radial-gradient(circle at 20% 0%, #111c33 0%, var(--bg) 55%);
-      color: var(--text);
+      color: var(--ink);
+      background:
+        radial-gradient(900px 480px at 12% -8%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(840px 460px at 90% 0%, rgba(99, 102, 241, 0.12), transparent 58%),
+        var(--bg);
       display: flex;
       justify-content: center;
-      padding: 24px 16px;
+      align-items: flex-start;
+      padding: 28px 16px 40px;
+      -webkit-font-smoothing: antialiased;
     }
+
     .app {
       width: 100%;
-      max-width: 820px;
-      background: var(--card);
-      border-radius: 20px;
-      padding: 24px;
+      max-width: 860px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
       border: 1px solid var(--border);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      border-radius: 24px;
+      padding: 26px 28px;
+      box-shadow: var(--shadow-card);
     }
+
+    /* Header */
     .header {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 12px;
-      margin-bottom: 16px;
+      gap: 14px;
       flex-wrap: wrap;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
     }
-    h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: -0.01em; }
-    .sub { color: var(--muted); font-size: 13px; }
-    .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb 0%, #6366f1 55%, #0ea5e9 100%);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.5);
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .sub {
+      color: var(--ink-muted);
+      font-size: 12.5px;
+      margin-top: 2px;
+    }
+    .badges {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
     .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       font-size: 12px;
-      padding: 4px 10px;
+      font-weight: 600;
+      padding: 5px 11px;
       border-radius: 999px;
-      background: #172033;
-      border: 1px solid #26344d;
-      color: var(--muted);
-      font-weight: 500;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      transition: all 0.2s ease;
     }
-    .pill.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
-    .pill.accent { color: var(--accent); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
-    .pill.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
+    .pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+    .pill.ok {
+      color: var(--emerald);
+      background: var(--emerald-soft);
+      border-color: rgba(5, 150, 105, 0.22);
+    }
+    .pill.ok .dot { background: var(--emerald); box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.18); }
+    .pill.accent {
+      color: var(--primary);
+      background: var(--primary-soft);
+      border-color: rgba(37, 99, 235, 0.22);
+    }
+    .pill.accent .dot { background: var(--primary); }
+    .pill.warn {
+      color: var(--amber);
+      background: var(--amber-soft);
+      border-color: rgba(217, 119, 6, 0.28);
+    }
+    .pill.warn .dot { background: #f59e0b; }
 
+    /* Non-secure origin banner */
     .banner {
       display: none;
-      background: rgba(251, 191, 36, 0.12);
-      border: 1px solid rgba(251, 191, 36, 0.45);
-      color: #fde68a;
-      border-radius: 12px;
+      background: var(--amber-soft);
+      border: 1px solid rgba(217, 119, 6, 0.32);
+      color: #92400e;
+      border-radius: 14px;
       padding: 12px 14px;
       font-size: 13px;
       margin-bottom: 16px;
@@ -77,8 +164,8 @@
     }
     .banner.show { display: flex; }
     .banner a {
-      background: var(--warn);
-      color: #1c1202;
+      background: #d97706;
+      color: #fff;
       text-decoration: none;
       padding: 6px 12px;
       border-radius: 8px;
@@ -86,144 +173,381 @@
       font-size: 12px;
     }
 
+    /* Voice Hero Stage */
     .stage {
       display: flex;
       align-items: center;
-      gap: 18px;
-      background: var(--panel);
+      gap: 20px;
+      background: linear-gradient(180deg, #fafcff 0%, #f4f7fc 100%);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 14px 18px;
+      border-radius: 18px;
+      padding: 18px 20px;
       margin-bottom: 16px;
+      flex-wrap: wrap;
     }
-    .orb-wrap { position: relative; width: 52px; height: 52px; flex-shrink: 0; display: grid; place-items: center; }
-    .orb {
-      width: 40px;
-      height: 40px;
+    .orb-wrap {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+    }
+    .orb-ring {
+      position: absolute;
+      inset: 0;
       border-radius: 50%;
-      background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7 65%, #1e1b4b);
-      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
-      transition: transform 0.08s ease, background 0.25s ease, box-shadow 0.25s ease;
+      border: 2px solid rgba(37, 99, 235, 0.16);
+      transform: scale(0.92);
+      opacity: 0;
+      transition: all 0.25s ease;
+    }
+    .orb-wrap.active .orb-ring {
+      opacity: 1;
+      animation: pulseRing 2.1s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.86); opacity: 0.7; }
+      100% { transform: scale(1.26); opacity: 0; }
+    }
+    .orb {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 32% 28%, #93c5fd 0%, #3b82f6 52%, #1d4ed8 100%);
+      box-shadow: 0 10px 26px -6px rgba(37, 99, 235, 0.45), inset 0 2px 6px rgba(255, 255, 255, 0.55);
+      transition: transform 0.08s ease, background 0.25s ease, box-shadow 0.25s ease, opacity 0.2s ease;
     }
     .orb.listening {
-      background: radial-gradient(circle at 35% 35%, #6ee7b7, #059669 65%, #064e3b);
-      box-shadow: 0 0 24px rgba(52, 211, 153, 0.55);
+      background: radial-gradient(circle at 32% 28%, #6ee7b7 0%, #10b981 52%, #047857 100%);
+      box-shadow: 0 12px 28px -6px rgba(16, 185, 129, 0.5), inset 0 2px 6px rgba(255, 255, 255, 0.55);
     }
     .orb.speaking {
-      background: radial-gradient(circle at 35% 35%, #c4b5fd, #6366f1 65%, #1e1b4b);
-      box-shadow: 0 0 24px rgba(129, 140, 248, 0.55);
+      background: radial-gradient(circle at 32% 28%, #c4b5fd 0%, #6366f1 52%, #4338ca 100%);
+      box-shadow: 0 12px 28px -6px rgba(99, 102, 241, 0.52), inset 0 2px 6px rgba(255, 255, 255, 0.55);
     }
-    .orb.idle { opacity: 0.45; box-shadow: none; }
-    .stage-info { flex: 1; min-width: 0; }
-    .stage-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-    .meter-track {
-      margin-top: 8px;
-      height: 6px;
-      width: 100%;
-      background: #172033;
-      border-radius: 999px;
-      overflow: hidden;
+    .orb.idle {
+      opacity: 0.62;
+      box-shadow: 0 6px 16px -6px rgba(37, 99, 235, 0.25), inset 0 2px 5px rgba(255, 255, 255, 0.5);
     }
-    .meter-fill {
-      height: 100%;
-      width: 0%;
-      background: linear-gradient(90deg, var(--ok), var(--accent));
-      border-radius: 999px;
-      transition: width 0.06s linear;
-    }
-    .telemetry {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-top: 6px;
-      font-size: 12px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-    }
-    .telemetry b { color: var(--text); font-weight: 600; }
 
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
-    button {
-      background: var(--accent);
-      color: #04131c;
-      border: none;
-      padding: 9px 16px;
+    .stage-info { flex: 1; min-width: 240px; }
+    .stage-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .stage-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+
+    /* Crisp 24-bar audio visualizer */
+    .viz {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 22px;
+      padding: 0 2px;
+    }
+    .viz span {
+      width: 3px;
+      height: 4px;
+      border-radius: 99px;
+      background: #cbd5e1;
+      transition: height 0.07s ease, background 0.2s ease;
+    }
+    .viz.listening span { background: #10b981; }
+    .viz.speaking span { background: #6366f1; }
+
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    @media (max-width: 620px) {
+      .telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .metric {
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 10px;
+      padding: 6px 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .metric-label {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+    .metric-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-top: 1px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Controls Bar */
+    .controls {
+      display: flex;
+      gap: 9px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      background: var(--primary);
+      color: #ffffff;
+      border: 1px solid transparent;
+      padding: 9px 16px;
+      border-radius: 11px;
       font-weight: 600;
       font-size: 13px;
       cursor: pointer;
-      transition: opacity 0.15s ease, transform 0.08s ease;
+      box-shadow: 0 2px 8px -2px rgba(37, 99, 235, 0.45);
+      transition: all 0.15s ease;
     }
-    button:hover { opacity: 0.92; }
-    button:active { transform: scale(0.98); }
-    button.stop { background: var(--danger); color: #240606; }
-    button.sec { background: #1a2438; color: var(--text); border: 1px solid #293852; }
-    select, input[type="text"] {
-      background: #0b1220;
-      color: var(--text);
-      border: 1px solid #293852;
-      padding: 9px 12px;
-      border-radius: 10px;
+    button:hover { background: var(--primary-hover); transform: translateY(-0.5px); }
+    button:active { transform: translateY(0); }
+    button.stop {
+      background: var(--rose);
+      box-shadow: 0 2px 8px -2px rgba(220, 38, 38, 0.4);
+    }
+    button.stop:hover { background: #b91c1c; }
+    button.sec {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    button.sec:hover { background: var(--surface-muted); }
+
+    select {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      padding: 8.5px 12px;
+      border-radius: 11px;
       font-size: 13px;
+      font-weight: 500;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
     }
+    select:focus, input[type="text"]:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
     label.toggle {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       font-size: 13px;
-      color: var(--muted);
+      font-weight: 500;
+      color: var(--ink-secondary);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 8px 12px;
+      border-radius: 11px;
       cursor: pointer;
       user-select: none;
+      box-shadow: var(--shadow-sm);
+    }
+    label.toggle input { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; }
+
+    /* Conversation Feed */
+    .log-wrap {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      height: 340px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      max-width: 440px;
+      color: var(--ink-muted);
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+    .empty-state b { color: var(--ink); }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+      margin-top: 12px;
+    }
+    .chip {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-secondary);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+      transition: all 0.15s ease;
+    }
+    .chip:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--primary-soft);
     }
 
-    .log {
-      background: var(--panel);
+    .msg {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 14px;
+      line-height: 1.5;
+      word-break: break-word;
+      animation: fadeUp 0.16s ease;
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #2563eb, #4f46e5);
+      color: #ffffff;
+      border-bottom-right-radius: 5px;
+      box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.4);
+    }
+    .msg.asst {
+      align-self: flex-start;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 5px;
+      box-shadow: var(--shadow-sm);
+    }
+    .msg.tool {
+      align-self: flex-start;
+      max-width: 92%;
+      background: var(--amber-soft);
+      color: #92400e;
+      border: 1px solid rgba(217, 119, 6, 0.24);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 7px 11px;
+      border-radius: 10px;
+    }
+    .msg.sys {
+      align-self: center;
+      max-width: 94%;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 12px;
+      padding: 2px 8px;
+      text-align: center;
+    }
+    .msg.err {
+      align-self: center;
+      max-width: 94%;
+      background: var(--rose-soft);
+      color: var(--rose);
+      border: 1px solid rgba(220, 38, 38, 0.2);
+      font-size: 12.5px;
+      padding: 8px 12px;
+      border-radius: 10px;
+    }
+
+    /* Input Bar */
+    .composer {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+    }
+    .composer input[type="text"] {
+      flex: 1;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* World Model Drawer */
+    details.drawer {
+      margin-top: 14px;
+      background: var(--surface-soft);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 14px 16px;
-      height: 330px;
-      overflow-y: auto;
-      font-size: 14px;
-      line-height: 1.55;
+      padding: 11px 15px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
     }
-    .msg { margin-bottom: 10px; word-break: break-word; }
-    .msg.tool { color: var(--warn); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .msg.asst { color: #f1f5f9; }
-    .msg.user { color: #7dd3fc; }
-    .msg.sys { color: var(--muted); font-size: 12px; }
-    .msg.err { color: var(--danger); font-size: 12px; }
-
-    details.drawer {
-      margin-top: 12px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px 14px;
-      font-size: 12px;
-      color: var(--muted);
+    details.drawer summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--ink);
+      user-select: none;
     }
-    details.drawer summary { cursor: pointer; font-weight: 600; color: var(--text); }
     .rule-item {
-      margin-top: 6px;
-      padding: 6px 8px;
-      border-radius: 8px;
-      background: #11192a;
-      border: 1px solid #1e293b;
-      color: #cbd5e1;
+      margin-top: 7px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      line-height: 1.45;
+    }
+    .rule-tag {
+      display: inline-block;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 6px;
+      margin-right: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
     }
   </style>
 </head>
 <body>
   <div class="app">
     <div class="header">
-      <div>
-        <h1>Gemma 4 E4B v14 — Full-Duplex Voice Agent</h1>
-        <div class="sub">Speculative Listening · Semantic Overlap Control · Local MLX / CUDA · Declarative YAML Tools</div>
+      <div class="brand">
+        <div class="brand-mark">G4</div>
+        <div>
+          <h1>Gemma 4 E4B v14 — Full-Duplex Voice Agent</h1>
+          <div class="sub">Speculative Listening · Semantic Overlap · Apple Silicon MLX / CUDA · YAML Tools</div>
+        </div>
       </div>
       <div class="badges">
-        <span id="badgeBackend" class="pill accent">Detecting...</span>
-        <span id="badgeTts" class="pill">TTS: --</span>
-        <span id="status" class="pill">Disconnected</span>
+        <span id="badgeBackend" class="pill accent"><span class="dot"></span><span>Checking...</span></span>
+        <span id="badgeTts" class="pill"><span class="dot"></span><span>TTS: --</span></span>
+        <span id="status" class="pill"><span class="dot"></span><span>Disconnected</span></span>
       </div>
     </div>
 
@@ -233,24 +557,25 @@
     </div>
 
     <div class="stage">
-      <div class="orb-wrap">
+      <div id="orbWrap" class="orb-wrap">
+        <div class="orb-ring"></div>
         <div id="orb" class="orb idle"></div>
       </div>
       <div class="stage-info">
-        <div class="stage-title">
-          <span id="stateLabel">Ready — click Connect &amp; Start Mic</span>
+        <div class="stage-top">
+          <div id="stateLabel" class="stage-title">Ready — click Connect &amp; Start Mic</div>
+          <div id="viz" class="viz" aria-hidden="true"></div>
         </div>
-        <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
         <div class="telemetry">
-          <span>TTFT: <b id="telTtft">--</b></span>
-          <span>Speed: <b id="telToks">--</b></span>
-          <span>Speculative: <b id="telSpec">--</b></span>
-          <span>Audio: <b id="telAudio">Idle</b></span>
+          <div class="metric"><div class="metric-label">TTFT</div><div id="telTtft" class="metric-val">--</div></div>
+          <div class="metric"><div class="metric-label">Decode Speed</div><div id="telToks" class="metric-val">--</div></div>
+          <div class="metric"><div class="metric-label">Speculative</div><div id="telSpec" class="metric-val">--</div></div>
+          <div class="metric"><div class="metric-label">Audio Engine</div><div id="telAudio" class="metric-val">Idle</div></div>
         </div>
       </div>
     </div>
 
-    <div class="row">
+    <div class="controls">
       <button id="btnConn">Connect &amp; Start Mic</button>
       <button id="btnBarge" class="sec">Barge-In / Stop</button>
       <select id="selProfile" title="Switch active tool profile">
@@ -267,13 +592,22 @@
       <label class="toggle"><input type="checkbox" id="chkTts" checked /> Voice TTS</label>
     </div>
 
-    <div class="row">
-      <input id="txtIn" type="text" placeholder="Speak into mic or type a message / tool prompt..." style="flex:1" />
+    <div id="log" class="log-wrap">
+      <div id="emptyState" class="empty-state">
+        <b>Full-duplex voice ready.</b> Click <b>Connect &amp; Start Mic</b> to talk hands-free, interrupt anytime, or try a quick prompt:
+        <div class="chips">
+          <button type="button" class="chip" data-prompt="What is the weather in Tokyo right now?">Weather in Tokyo</button>
+          <button type="button" class="chip" data-prompt="Find loads from Dallas to Atlanta">Find loads Dallas → Atlanta</button>
+          <button type="button" class="chip" data-prompt="Convert 250 USD to INR">Convert $250 to INR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <input id="txtIn" type="text" placeholder="Speak into your mic or type a message / tool prompt..." />
       <button id="btnSend" class="sec">Send</button>
       <button id="btnReset" class="sec" title="Reset conversation context">Reset</button>
     </div>
-
-    <div id="log" class="log"></div>
 
     <details class="drawer">
       <summary>Symbolic World Model Active Rules (<span id="wmCount">0</span>)</summary>
@@ -283,6 +617,7 @@
 
   <script>
     const logEl = document.getElementById("log");
+    const emptyState = document.getElementById("emptyState");
     const statusEl = document.getElementById("status");
     const badgeBackend = document.getElementById("badgeBackend");
     const badgeTts = document.getElementById("badgeTts");
@@ -295,8 +630,9 @@
     const txtIn = document.getElementById("txtIn");
     const btnSend = document.getElementById("btnSend");
     const orbEl = document.getElementById("orb");
+    const orbWrap = document.getElementById("orbWrap");
     const stateLabel = document.getElementById("stateLabel");
-    const meterFill = document.getElementById("meterFill");
+    const vizEl = document.getElementById("viz");
     const telTtft = document.getElementById("telTtft");
     const telToks = document.getElementById("telToks");
     const telSpec = document.getElementById("telSpec");
@@ -305,6 +641,32 @@
     const localhostLink = document.getElementById("localhostLink");
     const wmCount = document.getElementById("wmCount");
     const wmRulesEl = document.getElementById("wmRules");
+
+    // Create 24 crisp visualizer bars
+    const vizBars = [];
+    for (let i = 0; i < 24; i++) {
+      const bar = document.createElement("span");
+      vizEl.appendChild(bar);
+      vizBars.push(bar);
+    }
+
+    function updateViz(level, mode) {
+      vizEl.className = "viz " + (mode || "");
+      const clamped = Math.min(1, Math.max(0, level));
+      const now = performance.now() * 0.008;
+      for (let i = 0; i < vizBars.length; i++) {
+        const centerWeight = 1.0 - Math.abs(i - 11.5) / 13.0;
+        const wave = 0.55 + 0.45 * Math.sin(now + i * 0.65);
+        const h = clamped > 0.01 ? Math.round(4 + clamped * 18 * centerWeight * wave) : 4;
+        vizBars[i].style.height = h + "px";
+      }
+    }
+
+    function setPill(el, text, cls) {
+      el.className = "pill" + (cls ? " " + cls : "");
+      el.innerHTML = `<span class="dot"></span><span></span>`;
+      el.lastChild.textContent = text;
+    }
 
     if (location.hostname === "0.0.0.0" || (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1")) {
       const target = `http://localhost:${location.port || "8080"}${location.pathname}`;
@@ -317,8 +679,10 @@
     let activeSources = new Set();
     let playQueueTime = 0, speaking = false, silenceFrames = 0, speechFrames = 0;
     let isAssistantPlaying = false;
+    let speakVizTimer = null;
 
     function addLog(cls, text) {
+      if (emptyState && emptyState.parentNode) emptyState.remove();
       const d = document.createElement("div");
       d.className = "msg " + cls;
       d.textContent = text;
@@ -328,7 +692,15 @@
 
     function setVisualState(mode, label) {
       orbEl.className = "orb " + mode;
+      orbWrap.className = "orb-wrap" + (mode === "listening" || mode === "speaking" ? " active" : "");
       stateLabel.textContent = label;
+      if (mode === "speaking" && !speakVizTimer) {
+        speakVizTimer = setInterval(() => updateViz(0.55 + Math.random() * 0.3, "speaking"), 80);
+      } else if (mode !== "speaking" && speakVizTimer) {
+        clearInterval(speakVizTimer);
+        speakVizTimer = null;
+        if (mode === "idle") updateViz(0, "");
+      }
     }
 
     function renderWorldModelRules(rules) {
@@ -342,7 +714,11 @@
       for (const r of list) {
         const div = document.createElement("div");
         div.className = "rule-item";
-        div.textContent = `[${r.kind || "rule"}] ${r.instruction || r.description || JSON.stringify(r)}`;
+        const tag = document.createElement("span");
+        tag.className = "rule-tag";
+        tag.textContent = r.kind || "rule";
+        div.appendChild(tag);
+        div.appendChild(document.createTextNode(r.instruction || r.description || JSON.stringify(r)));
         wmRulesEl.appendChild(div);
       }
     }
@@ -357,7 +733,7 @@
       if (audioCtx.state === "suspended") {
         await audioCtx.resume();
       }
-      telAudio.textContent = audioCtx.state === "running" ? `${audioCtx.sampleRate} Hz Ready` : audioCtx.state;
+      telAudio.textContent = audioCtx.state === "running" ? `${Math.round(audioCtx.sampleRate / 1000)} kHz Live` : audioCtx.state;
     }
 
     function stopAllPlayback() {
@@ -398,7 +774,7 @@
       if (playQueueTime < now + 0.01) playQueueTime = now + 0.015;
       activeSources.add(src);
       isAssistantPlaying = true;
-      setVisualState("speaking", "Assistant speaking (speak anytime to barge in)");
+      setVisualState("speaking", "Assistant speaking — talk anytime to barge in");
       src.onended = () => {
         activeSources.delete(src);
         if (activeSources.size === 0) {
@@ -424,19 +800,19 @@
       let sum = 0;
       for (let i = 0; i < inp.length; i++) sum += inp[i] * inp[i];
       const rms = Math.sqrt(sum / inp.length);
-      const pct = Math.min(100, Math.round(rms * 420));
-      meterFill.style.width = pct + "%";
-      const scale = 1.0 + Math.min(0.28, rms * 2.2);
+      if (!isAssistantPlaying) {
+        updateViz(rms * 6.5, "listening");
+      }
+      const scale = 1.0 + Math.min(0.24, rms * 2.0);
       orbEl.style.transform = `scale(${scale.toFixed(3)})`;
 
-      // Slightly higher threshold while assistant is playing to prevent residual echo triggers
       const thresh = isAssistantPlaying ? 0.032 : 0.016;
       const isVoice = rms > thresh;
       if (isVoice) {
         if (!speaking && isAssistantPlaying) {
           stopAllPlayback();
           ws.send(JSON.stringify({ type: "barge_in" }));
-          addLog("sys", "[Barge-in] Interrupted playback");
+          addLog("sys", "Interrupted playback (barge-in)");
         }
         speaking = true;
         speechFrames++;
@@ -448,7 +824,6 @@
         silenceFrames++;
         const pcm16 = downsampleTo16k(inp, sampleRate);
         ws.send(pcm16.buffer);
-        // ~380 ms trailing silence for crisp browser endpointing
         const frameMs = (inp.length / sampleRate) * 1000.0;
         const neededFrames = Math.max(6, Math.round(380 / Math.max(10, frameMs)));
         if (silenceFrames >= neededFrames) {
@@ -476,7 +851,6 @@
       });
       const src = audioCtx.createMediaStreamSource(mediaStream);
 
-      // Prefer modern AudioWorklet (low jitter), fall back gracefully to ScriptProcessorNode
       if (audioCtx.audioWorklet && window.Blob && window.URL) {
         try {
           const workletCode = `
@@ -510,15 +884,12 @@
           src.connect(node);
           micNode = node;
           return true;
-        } catch (_) {
-          // Fall through to ScriptProcessorNode
-        }
+        } catch (_) {}
       }
 
       const proc = audioCtx.createScriptProcessor(2048, 1, 1);
       proc.onaudioprocess = (e) => handleMicFrame(e.inputBuffer.getChannelData(0), audioCtx.sampleRate);
       src.connect(proc);
-      // Connect through a zero-gain node so Chrome ticks ScriptProcessor without mic loopback
       const zeroGain = audioCtx.createGain();
       zeroGain.gain.value = 0.0;
       proc.connect(zeroGain);
@@ -529,7 +900,6 @@
 
     async function start() {
       if (ws) { ws.close(); return; }
-      // CRITICAL: Create & resume AudioContext synchronously inside user click gesture!
       await ensureAudioContext();
 
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -537,8 +907,7 @@
       ws.binaryType = "arraybuffer";
 
       ws.onopen = async () => {
-        statusEl.textContent = "Connected";
-        statusEl.className = "pill ok";
+        setPill(statusEl, "Connected", "ok");
         btnConn.textContent = "Disconnect";
         btnConn.className = "stop";
         ws.send(JSON.stringify({ type: "config", lang: selLang.value, tts: chkTts.checked }));
@@ -564,26 +933,22 @@
         if (m.type === "ready") {
           const be = m.engine_backend || "unknown";
           const beLabel = be === "mlx" ? "Apple Silicon MLX" : (be === "cuda" ? "CUDA GPU" : "Mock Mode");
-          badgeBackend.textContent = beLabel;
-          badgeBackend.className = be === "mock" ? "pill warn" : "pill accent";
-          badgeTts.textContent = `TTS: ${m.tts_backend || (m.tts ? "on" : "off")}`;
+          setPill(badgeBackend, beLabel, be === "mock" ? "warn" : "accent");
+          setPill(badgeTts, `TTS: ${m.tts_backend || (m.tts ? "on" : "off")}`, m.tts ? "ok" : "");
           if (m.profile && m.profile.includes("freight")) selProfile.value = "logistics";
           else if (m.profile && m.profile.includes("edge")) selProfile.value = "retail";
           else selProfile.value = "assistant";
           renderWorldModelRules(m.world_model_rules || []);
-          addLog("sys", `Session ${m.session_id} ready | backend=${beLabel} | profile=${m.profile} | tools=${(m.tools || []).length}`);
-          if (be === "mock") {
-            addLog("sys", "Note: Server is in MOCK mode (no real LLM/TTS). Start without --mock / VOICE_ENGINE_MOCK=1 on Apple Silicon for real Gemma 4 MLX + Maya2 voice.");
-          }
+          addLog("sys", `Connected · ${beLabel} · ${m.profile} (${(m.tools || []).length} tools)`);
         } else if (m.type === "config_ack") {
           renderWorldModelRules(m.world_model_rules || []);
-          addLog("sys", `Switched config -> profile=${m.profile} | lang=${m.lang} | tts=${m.tts} | tools=${(m.tools || []).length}`);
+          addLog("sys", `Switched to ${m.profile} · lang=${m.lang} · ${(m.tools || []).length} tools`);
         } else if (m.type === "tool_dispatch") {
-          addLog("tool", `[Tool] Dispatched: ${(m.tools || []).join(", ")}`);
+          addLog("tool", `Tool → ${(m.tools || []).join(", ")}`);
         } else if (m.type === "tool_result") {
-          addLog("tool", `[Tool Result] ${m.tool}: ${JSON.stringify(m.payload).slice(0, 160)}`);
+          addLog("tool", `Result [${m.tool}]: ${JSON.stringify(m.payload).slice(0, 160)}`);
         } else if (m.type === "assistant_clause") {
-          addLog("asst", `Assistant: ${m.text}`);
+          addLog("asst", m.text);
         } else if (m.type === "turn_done") {
           if (typeof m.ttft_ms === "number") telTtft.textContent = `${m.ttft_ms.toFixed(0)} ms`;
           if (typeof m.tok_s === "number") telToks.textContent = `${m.tok_s.toFixed(1)} tok/s`;
@@ -598,36 +963,63 @@
         } else if (m.type === "reset_ack") {
           addLog("sys", "Conversation reset.");
         } else if (m.type === "error") {
-          addLog("err", `Error: ${m.message}`);
+          addLog("err", m.message || "Unknown server error");
         }
       };
 
       ws.onclose = () => {
         ws = null;
         stopAllPlayback();
-        statusEl.textContent = "Disconnected";
-        statusEl.className = "pill";
+        setPill(statusEl, "Disconnected", "");
         btnConn.textContent = "Connect & Start Mic";
         btnConn.className = "";
         setVisualState("idle", "Disconnected — click Connect & Start Mic");
-        meterFill.style.width = "0%";
         orbEl.style.transform = "scale(1)";
+        updateViz(0, "");
         if (micNode) { try { micNode.disconnect(); } catch (_) {} micNode = null; }
         if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
       };
     }
 
-    // Fetch /readyz on page load so backend badge shows even before clicking Connect
-    fetch("/readyz").then(r => r.json()).then(d => {
-      if (d.status === "ready") {
-        const be = d.engine_backend || "ready";
-        badgeBackend.textContent = be === "mlx" ? "Apple Silicon MLX" : (be === "cuda" ? "CUDA GPU" : "Mock Mode");
-        badgeBackend.className = be === "mock" ? "pill warn" : "pill accent";
-        badgeTts.textContent = `TTS: ${d.tts_backend || "none"}`;
-      } else {
-        badgeBackend.textContent = `Warming: ${d.stage || "..."}`;
+    // Auto-poll /readyz while warming up so badges flip to Ready automatically!
+    async function pollReady() {
+      try {
+        const res = await fetch("/readyz");
+        const d = await res.json();
+        if (d.status === "ready") {
+          const be = d.engine_backend || "ready";
+          const beLabel = be === "mlx" ? "Apple Silicon MLX" : (be === "cuda" ? "CUDA GPU" : "Mock Mode");
+          setPill(badgeBackend, beLabel, be === "mock" ? "warn" : "accent");
+          setPill(badgeTts, `TTS: ${d.tts_backend || "none"}`, d.tts_backend && d.tts_backend !== "none" ? "ok" : "");
+          if (typeof d.world_model_active_rules === "number") wmCount.textContent = String(d.world_model_active_rules);
+          return;
+        }
+        setPill(badgeBackend, `Warming: ${d.stage || "..."}`, "warn");
+      } catch (_) {}
+      setTimeout(pollReady, 1200);
+    }
+    pollReady();
+
+    async function sendText(text) {
+      await ensureAudioContext();
+      const t = (text || "").trim();
+      if (!t) return;
+      if (!ws || ws.readyState !== 1) {
+        await start();
+        const waitOpen = () => {
+          if (ws && ws.readyState === 1) {
+            addLog("user", t);
+            ws.send(JSON.stringify({ type: "text", text: t }));
+          } else {
+            setTimeout(waitOpen, 120);
+          }
+        };
+        setTimeout(waitOpen, 150);
+        return;
       }
-    }).catch(() => {});
+      addLog("user", t);
+      ws.send(JSON.stringify({ type: "text", text: t }));
+    }
 
     btnConn.onclick = start;
     btnBarge.onclick = () => {
@@ -645,16 +1037,15 @@
     selProfile.onchange = () => {
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "config", profile: selProfile.value, lang: selLang.value, tts: chkTts.checked }));
     };
-    btnSend.onclick = async () => {
-      await ensureAudioContext();
-      const t = txtIn.value.trim();
-      if (t && ws && ws.readyState === 1) {
-        addLog("user", "You: " + t);
-        ws.send(JSON.stringify({ type: "text", text: t }));
-        txtIn.value = "";
-      }
+    btnSend.onclick = () => {
+      const t = txtIn.value;
+      txtIn.value = "";
+      sendText(t);
     };
     txtIn.onkeydown = (e) => { if (e.key === "Enter") btnSend.click(); };
+    document.querySelectorAll(".chip").forEach((chip) => {
+      chip.onclick = () => sendText(chip.getAttribute("data-prompt") || "");
+    });
   </script>
 </body>
 </html>
