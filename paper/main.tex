@@ -97,12 +97,12 @@ Smart Interruptions, and Safe Tool Calling with Gemma 4\par}
 Building a voice agent that feels like a real phone call---instead of a clunky walkie-talkie---is still surprisingly hard. Standard speech-to-text $\to$ LLM $\to$ text-to-speech pipelines leave 1--2 seconds of awkward dead air, cut users off the moment they pause to think, break when the user talks over the bot, and misfire when calling real-world APIs. On the other hand, custom end-to-end speech models are hard to wire up to business tools, safety rules, and multilingual accents.
 
 \vspace{3pt}
-\textbf{What this guide gives you:} This paper is a hands-on systems blueprint---backed by our open-source \texttt{gemma4-duplex-voice} codebase (\texttt{v14.6})---for building a fast, reliable, \emph{full-duplex} (listen-while-speaking) voice agent using just \textbf{two small models} that fit comfortably on a 16\,GB MacBook or a single 24\,GB NVIDIA L4 GPU: one 4-bit audio-native LLM (\textbf{Gemma~4~E4B}, 4.25\,GB RAM with a 67\,MB LoRA) and one streaming voice synthesizer (\textbf{Maya2-Native}, 24\,kHz). No Whisper, no extra turn-detector model, and no separate intent classifier. We walk through \textbf{six practical techniques} you can drop into your own voice stack:
-(1)~feed audio into the LLM \emph{while} the user is still speaking;
-(2)~reuse the already-loaded LLM's KV cache as four zero-weight mini-detectors (turn-ending, interruption routing, early tool pre-fetching, and transcript logging);
-(3)~start drafting the reply during the trailing silence window---and roll it back cleanly if the user keeps talking;
+\textbf{What this guide (and open-weights repo) gives you:} This paper is a hands-on engineering blueprint---backed by our MIT-licensed \texttt{gemma4-duplex-voice} repo (\texttt{v14.6})---for shipping a robust, easy-to-deploy, \emph{full-duplex} (listen-while-speaking) voice agent on open weights. It runs on just \textbf{two small models} (4-bit \textbf{Gemma~4~E4B} at 4.25\,GB RAM with a 67\,MB LoRA, plus streaming 24\,kHz \textbf{Maya2-Native} TTS) with no Whisper, no extra turn-detector model, and no separate intent classifier. Developers can plug in custom REST APIs in \textbf{15 lines of YAML} (with zero-downtime hot-reload), embed the agent in 5 lines of Python, connect existing clients to a drop-in \textbf{OpenAI Realtime-compatible WebSocket} (\texttt{/v1/realtime}), or deploy scale-to-zero on an L4 GPU with one script. Inside, we walk through \textbf{six practical techniques} you can reuse in any voice stack:
+(1)~stream audio into the LLM \emph{while} the user speaks;
+(2)~reuse the loaded LLM's KV cache as four zero-weight mini-detectors;
+(3)~draft the reply during trailing silence and roll back cleanly if the user resumes;
 (4)~handle five kinds of overlapping speech, from ``uh-huh'' to mid-sentence tool edits;
-(5)~guard every tool call with a $<0.1$\,ms deterministic rules layer so the LLM can never fake user confirmation; and
+(5)~guard every tool call with a $<0.1$\,ms deterministic rules layer so the LLM cannot fake user confirmation; and
 (6)~isolate TTS in its own Metal process (Mac) or CUDA stream/sidecar (Cloud) so speaking never stalls listening.
 
 \vspace{3pt}
@@ -125,7 +125,7 @@ If you have ever built a voice assistant by gluing together Whisper, an LLM, and
 
 Most papers try to fix these issues by training massive end-to-end speech models on tens of thousands of hours of audio, or by bolting on four separate neural networks (ASR + turn detector + barge-in classifier + intent router). Both paths are expensive, fragile, and hard for a normal developer to customize.
 
-\textbf{Our approach is much simpler:} Start with one small, audio-native open model---4-bit \textbf{Gemma~4~E4B}~\cite{gemma4_2026} (which already understands raw 16\,kHz audio directly)---pair it with streaming \textbf{Maya2-Native}~\cite{maya2native2026} TTS, and solve turn-taking, latency, overlapping speech, tool safety, and GPU concurrency with clean systems engineering. Table~\ref{tab:cheatsheet} is your quick developer map to the six tricks in this paper and the exact measured win each one delivers.
+\textbf{Our approach is much simpler:} Start with one small, audio-native open-weights model---4-bit \textbf{Gemma~4~E4B}~\cite{gemma4_2026} (which already understands raw 16\,kHz audio directly)---pair it with streaming \textbf{Maya2-Native}~\cite{maya2native2026} TTS, solve turn-taking, overlap, safety, and GPU concurrency with six clean systems tricks, and wrap the whole stack in a batteries-included developer repo (YAML tools, Python SDK, OpenAI Realtime WebSocket, and one-command local/cloud deploy). Table~\ref{tab:cheatsheet} is your quick developer map to the six tricks in this guide and the exact measured win each one delivers.
 
 \begin{table}[htbp]
 \centering
@@ -310,6 +310,66 @@ We also keep a lightweight regex companion check for compound single-turn questi
   \item \textbf{Cloud GPUs (NVIDIA L4 / CUDA):} In \texttt{CloudTTSRouter}, drop the full-sentence \texttt{gpu\_lock} and run Maya2 chunks on a dedicated \texttt{torch.cuda.Stream()} so CUDA can overlap TTS and LLM kernels on the same GPU. For multi-container scale-out, set \texttt{TTS\_REMOTE\_URL} to offload Maya2 to our standalone FastAPI sidecar (\texttt{cloud/tts\_sidecar.py}), which streams raw 24\,kHz PCM over HTTP with disconnect-triggered cancellation and independent autoscaling.
   \item \textbf{Live-Priority Prewarming:} Background prewarming of cached backchannel clips yields mid-chunk the instant a real user reply arrives (\texttt{\_live\_pending}), preventing startup queue stalls.
 \end{itemize}
+
+% ============================================================================
+\section{Easy Configuration \& Deployment: From Laptop to Cloud in Minutes}
+\label{sec:deploy}
+
+Fast models alone are not enough if wiring up custom APIs or deploying to production takes weeks. A core goal of \texttt{gemma4-duplex-voice} is making an open-weights full-duplex agent as easy to configure, test, and ship as a hosted proprietary API---with zero vendor lock-in and zero PyTorch required on Apple Silicon.
+
+\subsection{Plug In Custom REST APIs in 15 Lines of YAML (Zero Retraining)}
+Instead of editing Python glue code or retraining the LLM for every domain, developers define personas, allowlists, and external REST tools declaratively in YAML (\texttt{configs/}). Four profiles ship out of the box---\texttt{assistant}, \texttt{logistics} (freight dispatch with confirmation gates), \texttt{retail} (zero-TTS edge screen control), and \texttt{custom}---and adding a new business tool takes 15 lines:
+
+\vspace{3pt}
+\noindent\fcolorbox{boxborder}{boxbg}{%
+\begin{minipage}{\dimexpr\textwidth-2\fboxsep-2\fboxrule\relax}
+\ttfamily\footnotesize
+profile: support\_desk\\
+persona\_hint: "You are a concise, friendly support voice assistant."\\
+enabled\_builtin\_packs: [time\_and\_math, escalation, world\_model]\\
+fast\_path\_tools: [lookup\_order, escalate]\\[3pt]
+http\_tools:\\
+\hspace*{1.2em}- name: lookup\_order\\
+\hspace*{2.4em}description: Look up customer order status and ETA by order ID.\\
+\hspace*{2.4em}url: "\$\{API\_BASE\_URL\}/v1/orders/\{order\_id\}"\\
+\hspace*{2.4em}method: GET\\
+\hspace*{2.4em}headers: \{ Authorization: "Bearer \$\{API\_TOKEN\}" \}\\
+\hspace*{2.4em}parameters: \{ type: object, required: [order\_id],\\
+\hspace*{8.6em}properties: \{ order\_id: \{ type: string \} \} \}
+\end{minipage}%
+}
+\vspace{3pt}
+
+Run it immediately with \texttt{voice-agent -{}-config configs/my\_agent.yaml}. In production, cloud profiles enforce explicit safety allowlists (blocking local shell/file tools automatically) and support \textbf{zero-downtime live hot-reloading}: sending \texttt{POST /v1/reload-tools} swaps the entire tool catalog and persona on a running GPU container in milliseconds without restarting the model.
+
+\subsection{Four Deployment Surfaces, Multi-Tenancy, and Zero-GPU CI}
+The same codebase scales seamlessly from a developer's laptop to multi-tenant cloud GPUs (Table~\ref{tab:deploy}):
+\begin{itemize}
+  \item \textbf{Zero-PyTorch Local Install (2 minutes):} \texttt{pip install -e .} uses a pure \texttt{onnxruntime} Silero VAD and requires zero API keys out of the box. \texttt{voice-agent doctor} verifies hardware AEC, VAD, and dependencies before your first call.
+  \item \textbf{Drop-In OpenAI Realtime WebSocket (\texttt{WS /v1/realtime}):} Existing Realtime API clients can point directly at our open-weights server, getting clause-level \texttt{response.text.delta}, 24\,kHz PCM16 \texttt{response.audio.delta}, multi-hop tool calls, instant \texttt{response.cancel}, and server-side ONNX VAD.
+  \item \textbf{Multi-Tenant State \& Operations Control Plane:} Passing \texttt{?session\_id=} or \texttt{X-Session-Id} isolates each user's learned aliases, focus slots, and confirmation state in the SWM. Production endpoints include Bearer/\texttt{X-API-Key} auth, \texttt{/healthz} \& \texttt{/readyz} probes, live SWM rule CRUD (\texttt{/v1/world-model*}), and async escalation webhooks (\texttt{/v1/escalations}) to a frontier LLM or human operator.
+  \item \textbf{Scale-to-Zero Cloud Run L4 + Zero-GPU Mock Mode:} \texttt{cloud/deploy\_gcp\_cloudrun.sh} builds and deploys a scale-to-zero NVIDIA L4 service (with optional GCS FUSE model caching and a decoupled \texttt{TTS\_REMOTE\_URL} Maya2 sidecar). For fast CI pipelines, both the server (\texttt{-{}-mock}) and the 5-line Python SDK (\texttt{VoiceAgent(mock=True)}) exercise the full WebSocket, tool, and SWM stack with zero GPU.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Developer deployment and integration surfaces included in \texttt{gemma4-duplex-voice}.}
+\label{tab:deploy}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}p{3.2cm}p{6.1cm}p{5.6cm}@{}}
+\toprule
+\textbf{Surface} & \textbf{Command / Entrypoint} & \textbf{What Developers Get} \\
+\midrule
+Local Hands-Free CLI & \texttt{voice-agent -{}-profile logistics} & Bare-speaker VPIO AEC, zero PyTorch, zero API keys, instant local testing \\
+Embedded Python SDK & \texttt{VoiceAgent(profile="assistant")} & 5-line \texttt{ask\_text()} / \texttt{ask\_audio()} API + \texttt{mock=True} for zero-GPU CI \\
+Web UI + Realtime WS & \texttt{voice-agent serve -{}-port 8080} & Auto-detects MLX or CUDA; browser \texttt{/ws/voice} UI + drop-in \texttt{/v1/realtime} \\
+YAML Tool Hot-Reload & \texttt{POST /v1/reload-tools} & Swap REST APIs, auth headers, and personas live with 0\,s GPU downtime \\
+Scale-to-Zero Cloud L4 & \texttt{./cloud/deploy\_gcp\_cloudrun.sh} & Serverless L4 GPU + GCS model cache + optional \texttt{cloud/tts\_sidecar.py} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 % ============================================================================
 \section{Benchmarks: Every Trick Measured on Real Spoken Audio}
@@ -623,7 +683,7 @@ Developers building voice agents today generally choose among three families:
 First, our 180-clip benchmark uses native system TTS voices plus controlled 20\,dB room noise and $-18$\,dB speaker echo; testing on messy human multi-speaker recordings (laughter, crosstalk, far-field reverb) is an important next step. Second, merging the 67\,MB LoRA weights into the 4-bit checkpoint and adding a tiny Tamil EoT calibration split should push streaming prefill under 60\,ms and lift Tamil EoT past 85\% F1. Finally, wrapping our Python MLX/CUDA engine with a thin native Swift (\texttt{AVAudioEngine} hardware \texttt{VoiceProcessingIO} AEC, as shown in~\cite{chandrasekaran2026midlayer}) or Rust mic/speaker client gives FaceTime-grade echo cancellation without rewriting any ML code.
 
 \textbf{Conclusion.}
-You do not need a giant proprietary cluster or five separate neural models to ship a great full-duplex voice agent. With one 4-bit Gemma~4~E4B model, streaming Maya2-Native TTS, and six straightforward systems tricks---live \texttt{L0..23} audio prefill, zero-weight KV probes, Speculative Listening, 5-lane overlap routing, a $<0.1$\,ms deterministic rules layer, and a separate hardware TTS queue---you can hit \textbf{532\,ms} mouth-to-ear latency, \textbf{0.0\,ms} post-speech LLM wait, \textbf{96.0\%} multi-accent overlap accuracy, \textbf{100.0\%} tool safety, and \textbf{3.79$\times$} faster mid-speech listening on a single laptop or one L4 GPU. Everything---code, LoRA weights, and benchmarks---is open source~\cite{chandrasekaran2026gemma4duplex}.
+You do not need a giant proprietary cluster, locked-in voice APIs, or five separate neural models to ship a great full-duplex voice agent. With one 4-bit Gemma~4~E4B model, streaming Maya2-Native TTS, six practical systems tricks---live \texttt{L0..23} audio prefill, zero-weight KV probes, Speculative Listening, 5-lane overlap routing, a $<0.1$\,ms deterministic rules layer, and a separate hardware TTS queue---and declarative YAML tools with drop-in OpenAI Realtime serving, developers can configure and deploy an open-weights agent in minutes while achieving \textbf{532\,ms} mouth-to-ear latency, \textbf{0.0\,ms} post-speech LLM wait, \textbf{96.0\%} multi-accent overlap accuracy, \textbf{100.0\%} tool safety, and \textbf{3.79$\times$} faster mid-speech listening. Everything---code, YAML profiles, deploy scripts, LoRA weights, and benchmarks---is MIT-licensed and open source~\cite{chandrasekaran2026gemma4duplex}.
 
 {\small
 \setlength{\bibsep}{3.5pt}
