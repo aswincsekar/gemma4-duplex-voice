@@ -1,4 +1,4 @@
-\begin{thebibliography}{14}
+\begin{thebibliography}{20}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
@@ -17,6 +17,71 @@
   text-to-speech.
 \newblock \url{https://huggingface.co/maya-research/maya2-native}, 2026.
 
+\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
+  Zeghidour, et~al.]{defossez2024moshi}
+Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
+  Neil Zeghidour, et~al.
+\newblock Moshi: a speech-text foundation model for real-time dialogue.
+\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
+
+\bibitem[Wang et~al.(2024)Wang, Li, Fu, Shen, Xie, Li, Sun, and
+  Ma]{wang2024freezeomni}
+Xiong Wang, Yangze Li, Chaoyou Fu, Yunhang Shen, Lei Xie, Ke~Li, Xing Sun, and
+  Long Ma.
+\newblock {Freeze-Omni}: A smart and low latency speech-to-speech dialogue
+  model with frozen {LLM}.
+\newblock \emph{arXiv preprint arXiv:2411.00774}, 2024.
+
+\bibitem[Xu et~al.(2025{\natexlab{a}})Xu, Guo, He, Hu, He, Bai, Chen, Wang,
+  et~al.]{xu2025qwen25omni}
+Jin Xu, Zhifang Guo, Jinzheng He, Hangrui Hu, Ting He, Shuai Bai, Keqin Chen,
+  Jialin Wang, et~al.
+\newblock {Qwen2.5-Omni} technical report.
+\newblock \emph{arXiv preprint arXiv:2503.20215}, 2025{\natexlab{a}}.
+
+\bibitem[Xu et~al.(2025{\natexlab{b}})Xu, Guo, Hu, Chu, Wang, He, Wang, Shi,
+  et~al.]{xu2025qwen3omni}
+Jin Xu, Zhifang Guo, Hangrui Hu, Yunfei Chu, Xiong Wang, Jinzheng He, Yuxuan
+  Wang, Xian Shi, et~al.
+\newblock {Qwen3-Omni} technical report.
+\newblock \emph{arXiv preprint arXiv:2509.17765}, 2025{\natexlab{b}}.
+
+\bibitem[{Kimi Team} et~al.(2025){Kimi Team}, Ding, Ju, Leng, Liu, Liu, Shang,
+  Shen, et~al.]{kimi2025audio}
+{Kimi Team}, Ding Ding, Zeqian Ju, Yichong Leng, Songxiang Liu, Tong Liu, Zeyu
+  Shang, Kai Shen, et~al.
+\newblock {Kimi-Audio} technical report.
+\newblock \emph{arXiv preprint arXiv:2504.18425}, 2025.
+
+\bibitem[Roy et~al.(2026)Roy, Raiman, Lee, Ene, Kirby, Kim, Kim, and
+  Catanzaro]{roy2026personaplex}
+Rajarshi Roy, Jonathan Raiman, Sang-gil Lee, Teodor-Dumitru Ene, Robert Kirby,
+  Sungwon Kim, Jaehyeon Kim, and Bryan Catanzaro.
+\newblock {PersonaPlex}: Voice and role control for full duplex conversational
+  speech models.
+\newblock \emph{arXiv preprint arXiv:2602.06053}, 2026.
+
+\bibitem[Balam et~al.(2026)Balam, Bartley, Casanova, Chauhan, Chen, Chen,
+  et~al.]{balam2026voicechat}
+Jagadeesh Balam, Travis~M. Bartley, Edresson Casanova, Sanjay~Singh Chauhan,
+  Chen Chen, Zhehuai Chen, et~al.
+\newblock {NemotronLabs VoiceChat}: An open full-duplex speech-to-speech model
+  with tool calling capabilities.
+\newblock \emph{arXiv preprint arXiv:2609.21967}, 2026.
+
+\bibitem[Li et~al.(2026)Li, Bian, Zhang, Wang, Niu, Zhang, Ma, Shen, Wang, and
+  Wu]{li2026amphionlive}
+Jiaqi Li, Yutong Bian, Yanglin Zhang, Zihao Wang, Wancheng Niu, Luoyuan Zhang,
+  Junjie Ma, Yingda Shen, Yuxiang Wang, and Zhizheng Wu.
+\newblock {AmphionLive}: An open-source full-duplex voice interaction agent.
+\newblock \emph{arXiv preprint arXiv:2612.13684}, 2026.
+
+\bibitem[Chandrasekaran(2026{\natexlab{a}})]{chandrasekaran2026midlayer}
+Aswin Chandrasekaran.
+\newblock Mid-layer speech alignment: From 2.4-second closed-form ridge to
+  local full-duplex tool-using voice agents.
+\newblock \emph{arXiv preprint arXiv:2612.14970}, 2026{\natexlab{a}}.
+
 \bibitem[Skantze(2021)]{skantze2021turn}
 Gabriel Skantze.
 \newblock Turn-taking in conversational systems and human-robot interaction: A
@@ -30,13 +95,6 @@ Erik Ekstedt and Gabriel Skantze.
 \newblock In \emph{Findings of the Association for Computational Linguistics:
   EMNLP 2020}, pages 2981--2990, 2020.
 
-\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
-  Zeghidour, et~al.]{defossez2024moshi}
-Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
-  Neil Zeghidour, et~al.
-\newblock Moshi: a speech-text foundation model for real-time dialogue.
-\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
-
 \bibitem[Xie and Wu(2024)]{xie2024miniomni}
 Zhifei Xie and Changqiao Wu.
 \newblock {Mini-Omni}: Language models can hear, talk while thinking in
@@ -48,20 +106,6 @@ Zhifei Xie and Changqiao Wu.
 Qingkai Fang, Shoutao Guo, Yan Zhou, Zhengrui Ma, Shaolei Zhang, and Yang Feng.
 \newblock {LLaMA-Omni}: Seamless speech interaction with large language models.
 \newblock \emph{arXiv preprint arXiv:2409.06666}, 2024.
-
-\bibitem[Wang et~al.(2024)Wang, Li, Fu, Shen, Xie, Li, Sun, and
-  Ma]{wang2024freezeomni}
-Xiong Wang, Yangze Li, Chaoyou Fu, Yunhang Shen, Lei Xie, Ke~Li, Xing Sun, and
-  Long Ma.
-\newblock {Freeze-Omni}: A smart and low latency speech-to-speech dialogue
-  model with frozen {LLM}.
-\newblock \emph{arXiv preprint arXiv:2411.00774}, 2024.
-
-\bibitem[Chandrasekaran(2026{\natexlab{a}})]{chandrasekaran2026midlayer}
-Aswin Chandrasekaran.
-\newblock Mid-layer speech alignment: From 2.4-second closed-form ridge to
-  local full-duplex tool-using voice agents.
-\newblock \emph{arXiv preprint arXiv:2612.14970}, 2026{\natexlab{a}}.
 
 \bibitem[Gulati et~al.(2020)Gulati, Qin, Chiu, Parmar, Zhang, Yu, Han, Wang,
   Zhang, Wu, and Pang]{gulati2020conformer}

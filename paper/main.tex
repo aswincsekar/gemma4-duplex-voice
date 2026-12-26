@@ -132,7 +132,7 @@ Most papers try to fix these issues by training massive end-to-end speech models
 \caption{Developer Cheat Sheet: The six voice-agent pain points, the systems fix in this guide, and the exact measured improvement on Apple Silicon MLX.}
 \label{tab:cheatsheet}
 \small
-\begin{tabular}{@{}p{3.4cm}p{5.5cm}p{5.6cm}@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{5.5cm}>{\raggedright\arraybackslash}p{5.6cm}@{}}
 \toprule
 \textbf{Developer Pain Point} & \textbf{Engineering Trick (Section~\ref{sec:tricks})} & \textbf{Measured Result} \\
 \midrule
@@ -357,7 +357,7 @@ The same codebase scales seamlessly from a developer's laptop to multi-tenant cl
 \label{tab:deploy}
 \small
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}p{3.2cm}p{6.1cm}p{5.6cm}@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{6.1cm}>{\raggedright\arraybackslash}p{5.6cm}@{}}
 \toprule
 \textbf{Surface} & \textbf{Command / Entrypoint} & \textbf{What Developers Get} \\
 \midrule
@@ -667,14 +667,46 @@ Unit tests and text-only benchmarks missed all five of these real-world bugs. Ev
 \end{enumerate}
 
 % ============================================================================
-\section{How This Compares to Other Voice Agent Approaches}
+\section{Comparing Open-Weight Voice Models (Through December 2026)}
+\label{sec:compare}
 
-Developers building voice agents today generally choose among three families:
+Open-weight voice AI moved fast between late 2024 and December 2026. Rather than claiming one model wins every use case, Table~\ref{tab:openweight_compare} gives developers an honest side-by-side comparison of the major open-weight architectures available through the end of 2026---covering footprint, duplex turn-taking, tool calling, multilingual coverage, and production deployability.
+
+\begin{table}[htbp]
+\centering
+\caption{Side-by-side comparison of open-weight voice and full-duplex models through December 2026. Our stack prioritizes single-laptop/L4 footprint, deterministic tool safety, multilingual Indic + English support, and zero-downtime YAML deployment.}
+\label{tab:openweight_compare}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}p{3.0cm}@{}}
+\toprule
+\textbf{Model / System (Date)} & \textbf{Architecture \& Size} & \textbf{Full-Duplex Mode} & \textbf{Tool Calling \& Safety} & \textbf{Languages} & \textbf{Best Fit / Trade-Off} \\
+\midrule
+\textbf{Moshi}~\cite{defossez2024moshi} (Oct 2024) & 7B dual-stream S2S (Mimi codec) & Native parallel audio ($\sim$200\,ms) & None out-of-the-box & English & Ultra-fast acoustic banter; hard to wire to enterprise APIs \\
+\textbf{Freeze-Omni}~\cite{wang2024freezeomni} (Nov 2024) & 7B frozen Qwen2 + speech decoder & Chunked streaming duplex & Prompt-level only & EN / ZH & Preserves frozen LLM smarts; no YAML/SWM guardrails \\
+\textbf{Qwen2.5 / Qwen3-Omni}~\cite{xu2025qwen25omni,xu2025qwen3omni} (2025) & 7B / 30B-A3B MoE Thinker-Talker & Streaming turn-based & Prompt-level function calls & Multilingual & Strong video+audio omni; 30B MoE is heavy for laptops \\
+\textbf{Kimi-Audio}~\cite{kimi2025audio} (Apr 2025) & 7B (Qwen2.5 + Whisper + flow) & Streaming S2S & Prompt-level only & EN / ZH & Strong general audio/ASR/QA foundation; not tool-steered \\
+\textbf{PersonaPlex}~\cite{roy2026personaplex} (Jan 2026) & 7B dual-stream S2S (voice+role) & Native full-duplex ($\sim$170\,ms) & None native & English & Best vocal persona/barge-in realism; no REST tool runtime \\
+\textbf{NemotronLabs VoiceChat}~\cite{balam2026voicechat} (Sep 2026) & 11B full-duplex S2S (550k\,hrs) & Native full-duplex & Native S2S tool calling & English & Strong duplex tool benchmark; 11B footprint, no YAML hot-reload \\
+\textbf{AmphionLive}~\cite{li2026amphionlive} (Dec 2026) & 2.2B Talker + async LLM (46.5k\,hrs) & Native full-duplex & Async backend delegation & EN / ZH & Clean fast/slow split; requires running two distinct models \\
+\textbf{L3Voice-4B}~\cite{chandrasekaran2026midlayer} (Dec 2026) & 4B + 46\,MB $L{=}3$ Whisper bridge & Local duplex (3.15\,GB MLX) & Native tool calls + VPIO AEC & English & Ultra-tiny \$2 bridge; needs external Whisper encoder \\
+\midrule
+\textbf{Ours (\texttt{v14.6}, Dec 2026)} & \textbf{4-bit Gemma~4~E4B (4.25\,GB) + 67\,MB LoRA + Maya2} & \textbf{532\,ms M2E, 0\,ms TTFT, parallel Metal/CUDA} & \textbf{5-lane mid-flight steering + $<0.1$\,ms SWM (100\% safe)} & \textbf{EN, EN-IN, HI, TA (12 Indic)} & \textbf{15-line YAML hot-reload, \texttt{/v1/realtime}, zero-PyTorch Mac + L4 deploy} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textbf{When to pick which open-weight stack (Honest Developer Guide):}
 \begin{itemize}
-  \item \textbf{Classic ASR $\to$ LLM $\to$ TTS Cascades:} Easy to plug into custom tools, but slow and prosody-blind because audio tone and hesitation cues are stripped away before the LLM ever sees the text~\cite{skantze2021turn}. Turn-taking requires adding extra text models like TurnGPT~\cite{ekstedt2020turngpt}.
-  \item \textbf{End-to-End Speech-to-Speech Foundation Models:} Moshi~\cite{defossez2024moshi}, Mini-Omni~\cite{xie2024miniomni}, LLaMA-Omni~\cite{fang2024llamaomni}, and Freeze-Omni~\cite{wang2024freezeomni} achieve smooth spoken dialogue, but adapting them to custom enterprise tools, strict confirmation workflows, and multilingual Indian accents usually requires heavy training or multi-model pipelines.
-  \item \textbf{Mid-Layer Speech Bridges vs.\ Native Audio Backbones:} In our prior work~\cite{chandrasekaran2026midlayer}, we bridged a frozen Whisper encoder into layers $L{=}3\text{--}8$ of a frozen text LLM in 2.42\,s (closed-form Ridge) or \$2 KL distillation alongside macOS kernel \texttt{VoiceProcessingIO} echo cancellation. Here, we show what is possible when your base model is \emph{already} audio-native (Gemma~4~E4B's Conformer~\cite{gulati2020conformer} encoder on Apple MLX~\cite{mlx2023}): zero external ASR, zero extra classifier weights, LoRA~\cite{hu2022lora} spoken formatting, temporal speculative decoding~\cite{leviathan2023speculative}, and full tool safety in one compact stack.
+  \item \textbf{Pick PersonaPlex or Moshi} if your \#1 priority is ultra-raw human vocal banter, laughter, and $\sim$170--200\,ms frame-level English turn-taking without complex external API workflows. Pure dual-stream S2S models beat modular TTS pipelines on spontaneous non-verbal vocalizations because they predict audio codec tokens directly.
+  \item \textbf{Pick Qwen3-Omni or Kimi-Audio} if you need broad multimodal understanding (video + audio + general audio captioning) on server-class GPUs rather than a lightweight local duplex tool agent.
+  \item \textbf{Pick NemotronLabs VoiceChat or AmphionLive} if you have datacenter GPU capacity and want end-to-end trained S2S prosody combined with native or delegated tool calling in English/Chinese.
+  \item \textbf{Pick \texttt{gemma4-duplex-voice} (Ours)} if you want a \textbf{production-ready, easy-to-deploy open-weights agent} that fits on a 16\,GB Mac or a single L4 GPU, understands English and Indian accents/languages natively with zero Whisper, supports \textbf{mid-speech tool edits and cancellations} (96.0\% accuracy), enforces \textbf{100\% deterministic safety gates}, plugs into any REST API in \textbf{15 lines of YAML} with zero-downtime hot-reload, and speaks the \textbf{OpenAI Realtime WebSocket} protocol out of the box.
 \end{itemize}
+
+\textbf{Note on classic pipelines and building blocks.}
+Classic ASR $\to$ LLM $\to$ TTS cascades remain simple to wire up, but discard prosody before the LLM sees text~\cite{skantze2021turn} and require separate turn-detectors like TurnGPT~\cite{ekstedt2020turngpt}. Earlier frozen-adapter models like Mini-Omni~\cite{xie2024miniomni} and LLaMA-Omni~\cite{fang2024llamaomni} proved streaming audio adapters work, while our stack brings together Gemma~4~E4B's native Conformer~\cite{gulati2020conformer} encoder on Apple MLX~\cite{mlx2023}, lightweight LoRA~\cite{hu2022lora} spoken formatting, temporal speculative decoding~\cite{leviathan2023speculative}, and deterministic neuro-symbolic gating into one deployable repo.
 
 % ============================================================================
 \section{Current Limits, Next Steps, and Conclusion}
