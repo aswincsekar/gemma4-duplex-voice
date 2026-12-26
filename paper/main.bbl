@@ -5,6 +5,29 @@
   \providecommand{\doi}[1]{doi: #1}\else
   \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
 
+\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
+  Zeghidour, et~al.]{defossez2024moshi}
+Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
+  Neil Zeghidour, et~al.
+\newblock Moshi: a speech-text foundation model for real-time dialogue.
+\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
+
+\bibitem[Roy et~al.(2026)Roy, Raiman, Lee, Ene, Kirby, Kim, Kim, and
+  Catanzaro]{roy2026personaplex}
+Rajarshi Roy, Jonathan Raiman, Sang-gil Lee, Teodor-Dumitru Ene, Robert Kirby,
+  Sungwon Kim, Jaehyeon Kim, and Bryan Catanzaro.
+\newblock {PersonaPlex}: Voice and role control for full duplex conversational
+  speech models.
+\newblock \emph{arXiv preprint arXiv:2602.06053}, 2026.
+
+\bibitem[Balam et~al.(2026)Balam, Bartley, Casanova, Chauhan, Chen, Chen,
+  et~al.]{balam2026voicechat}
+Jagadeesh Balam, Travis~M. Bartley, Edresson Casanova, Sanjay~Singh Chauhan,
+  Chen Chen, Zhehuai Chen, et~al.
+\newblock {NemotronLabs VoiceChat}: An open full-duplex speech-to-speech model
+  with tool calling capabilities.
+\newblock \emph{arXiv preprint arXiv:2609.21967}, 2026.
+
 \bibitem[{Gemma Team, Google DeepMind}(2026)]{gemma4_2026}
 {Gemma Team, Google DeepMind}.
 \newblock {Gemma 4} technical report: Audio-native multimodal models for edge
@@ -32,13 +55,6 @@ Yiming Chen, Xianghu Yue, Chen Zhang, Xiaoxue Gao, Robby~T. Tan, and Haizhou
 \newblock {VoiceBench}: Benchmarking {LLM}-based voice assistants.
 \newblock \emph{Transactions of the Association for Computational Linguistics
   (TACL)}, 14:\penalty0 378--398, 2026.
-
-\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
-  Zeghidour, et~al.]{defossez2024moshi}
-Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
-  Neil Zeghidour, et~al.
-\newblock Moshi: a speech-text foundation model for real-time dialogue.
-\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
 
 \bibitem[Wang et~al.(2024)Wang, Li, Fu, Shen, Xie, Li, Sun, and
   Ma]{wang2024freezeomni}
@@ -68,22 +84,6 @@ Jin Xu, Zhifang Guo, Hangrui Hu, Yunfei Chu, Xiong Wang, Jinzheng He, Yuxuan
   Wang, Xian Shi, et~al.
 \newblock {Qwen3-Omni} technical report.
 \newblock \emph{arXiv preprint arXiv:2509.17765}, 2025{\natexlab{b}}.
-
-\bibitem[Roy et~al.(2026)Roy, Raiman, Lee, Ene, Kirby, Kim, Kim, and
-  Catanzaro]{roy2026personaplex}
-Rajarshi Roy, Jonathan Raiman, Sang-gil Lee, Teodor-Dumitru Ene, Robert Kirby,
-  Sungwon Kim, Jaehyeon Kim, and Bryan Catanzaro.
-\newblock {PersonaPlex}: Voice and role control for full duplex conversational
-  speech models.
-\newblock \emph{arXiv preprint arXiv:2602.06053}, 2026.
-
-\bibitem[Balam et~al.(2026)Balam, Bartley, Casanova, Chauhan, Chen, Chen,
-  et~al.]{balam2026voicechat}
-Jagadeesh Balam, Travis~M. Bartley, Edresson Casanova, Sanjay~Singh Chauhan,
-  Chen Chen, Zhehuai Chen, et~al.
-\newblock {NemotronLabs VoiceChat}: An open full-duplex speech-to-speech model
-  with tool calling capabilities.
-\newblock \emph{arXiv preprint arXiv:2609.21967}, 2026.
 
 \bibitem[Li et~al.(2026)Li, Bian, Zhang, Wang, Niu, Zhang, Ma, Shen, Wang, and
   Wu]{li2026amphionlive}
