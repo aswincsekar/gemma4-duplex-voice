@@ -1,0 +1,908 @@
+{
+  "overall": {
+    "n": 80,
+    "accuracy_pct": 83.75,
+    "tor_pct": 12.5,
+    "precision_pct": 86.49,
+    "recall_pct": 80.0,
+    "f1_pct": 83.12,
+    "latency_ms": {
+      "n": 80,
+      "mean": 107.0,
+      "p50": 105.8,
+      "p95": 117.6,
+      "p99": 126.8
+    }
+  },
+  "baseline_fixed_silence_tor_pct": 100.0,
+  "by_lang": {
+    "en": {
+      "n": 20,
+      "accuracy_pct": 100.0,
+      "tor_pct": 0.0,
+      "precision_pct": 100.0,
+      "recall_pct": 100.0,
+      "f1_pct": 100.0,
+      "latency_ms": {
+        "n": 20,
+        "mean": 105.3,
+        "p50": 105.3,
+        "p95": 113.7,
+        "p99": 114.3
+      }
+    },
+    "en_in": {
+      "n": 20,
+      "accuracy_pct": 100.0,
+      "tor_pct": 0.0,
+      "precision_pct": 100.0,
+      "recall_pct": 100.0,
+      "f1_pct": 100.0,
+      "latency_ms": {
+        "n": 20,
+        "mean": 108.8,
+        "p50": 107.2,
+        "p95": 117.6,
+        "p99": 117.7
+      }
+    },
+    "hi": {
+      "n": 20,
+      "accuracy_pct": 80.0,
+      "tor_pct": 20.0,
+      "precision_pct": 80.0,
+      "recall_pct": 80.0,
+      "f1_pct": 80.0,
+      "latency_ms": {
+        "n": 20,
+        "mean": 105.5,
+        "p50": 103.3,
+        "p95": 119.7,
+        "p99": 122.0
+      }
+    },
+    "ta": {
+      "n": 20,
+      "accuracy_pct": 55.0,
+      "tor_pct": 30.0,
+      "precision_pct": 57.14,
+      "recall_pct": 40.0,
+      "f1_pct": 47.06,
+      "latency_ms": {
+        "n": 20,
+        "mean": 108.3,
+        "p50": 105.7,
+        "p95": 118.9,
+        "p99": 137.9
+      }
+    }
+  },
+  "by_condition": {
+    "clean": {
+      "n": 40,
+      "accuracy_pct": 85.0,
+      "tor_pct": 12.5,
+      "precision_pct": 81.25,
+      "recall_pct": 81.25,
+      "f1_pct": 81.25
+    },
+    "noise": {
+      "n": 20,
+      "accuracy_pct": 95.0,
+      "tor_pct": 0.0,
+      "precision_pct": 100.0,
+      "recall_pct": 91.67,
+      "f1_pct": 95.65
+    },
+    "echo": {
+      "n": 20,
+      "accuracy_pct": 70.0,
+      "tor_pct": 25.0,
+      "precision_pct": 80.0,
+      "recall_pct": 66.67,
+      "f1_pct": 72.73
+    }
+  },
+  "records": [
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0013,
+      "latency_ms": 111.1,
+      "text": "Can you tell me the weather in, um"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0006,
+      "latency_ms": 110.3,
+      "text": "I was wondering if you could check the flights to"
+    },
+    {
+      "lang": "en",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0025,
+      "latency_ms": 114.5,
+      "text": "Hold on, let me think about whether I want to"
+    },
+    {
+      "lang": "en",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0002,
+      "latency_ms": 97.4,
+      "text": "So basically what happened yesterday was that"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.2689,
+      "latency_ms": 103.7,
+      "text": "Could you look up the current price of"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0005,
+      "latency_ms": 108.1,
+      "text": "Wait, I also wanted to ask you about"
+    },
+    {
+      "lang": "en",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0028,
+      "latency_ms": 110.3,
+      "text": "Set a reminder for tomorrow morning because"
+    },
+    {
+      "lang": "en",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0028,
+      "latency_ms": 108.3,
+      "text": "Let me check my notes, I need the time in"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0025,
+      "latency_ms": 102.2,
+      "text": "Do you know who the current president of"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0002,
+      "latency_ms": 107.6,
+      "text": "Earlier you mentioned something about, uh"
+    },
+    {
+      "lang": "en",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9992,
+      "latency_ms": 99.1,
+      "text": "What is the weather in Chicago right now?"
+    },
+    {
+      "lang": "en",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.982,
+      "latency_ms": 96.9,
+      "text": "Who is the current Prime Minister of Canada?"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9985,
+      "latency_ms": 100.1,
+      "text": "What time is it in London?"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9975,
+      "latency_ms": 103.6,
+      "text": "Set a timer for five minutes."
+    },
+    {
+      "lang": "en",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9964,
+      "latency_ms": 113.6,
+      "text": "What is the capital of Australia?"
+    },
+    {
+      "lang": "en",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9841,
+      "latency_ms": 100.1,
+      "text": "Tell me a quick joke."
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9859,
+      "latency_ms": 107.7,
+      "text": "How many kilometers are in ten miles?"
+    },
+    {
+      "lang": "en",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9149,
+      "latency_ms": 105.7,
+      "text": "What is the latest news on space exploration?"
+    },
+    {
+      "lang": "en",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9997,
+      "latency_ms": 104.8,
+      "text": "Hello, how are you doing today?"
+    },
+    {
+      "lang": "en",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9972,
+      "latency_ms": 100.9,
+      "text": "Can you check the weather in Seattle?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0001,
+      "latency_ms": 107.3,
+      "text": "Can you please tell me the weather in, um"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0159,
+      "latency_ms": 111.4,
+      "text": "Actually I wanted to check the train status from Chennai to"
+    },
+    {
+      "lang": "en_in",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0009,
+      "latency_ms": 117.7,
+      "text": "Wait a second, let me remember the name of"
+    },
+    {
+      "lang": "en_in",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0421,
+      "latency_ms": 97.0,
+      "text": "Could you find out who the Chief Minister of"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.148,
+      "latency_ms": 107.1,
+      "text": "One minute, I need to convert rupees to"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0003,
+      "latency_ms": 104.2,
+      "text": "So what I was trying to ask you is about"
+    },
+    {
+      "lang": "en_in",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0019,
+      "latency_ms": 107.4,
+      "text": "Can you search for the latest news regarding"
+    },
+    {
+      "lang": "en_in",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0331,
+      "latency_ms": 116.7,
+      "text": "Let me think, what is the distance between Pune and"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0025,
+      "latency_ms": 106.2,
+      "text": "I wanted to set a timer for, uh"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0601,
+      "latency_ms": 105.2,
+      "text": "Tell me the current exchange rate between dollars and"
+    },
+    {
+      "lang": "en_in",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9996,
+      "latency_ms": 105.7,
+      "text": "What is the weather in Chennai right now?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9526,
+      "latency_ms": 107.2,
+      "text": "Who is the Chief Minister of Maharashtra?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9994,
+      "latency_ms": 113.3,
+      "text": "What is the time in Bengaluru right now?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9993,
+      "latency_ms": 104.7,
+      "text": "Check the weather in Mumbai today."
+    },
+    {
+      "lang": "en_in",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9707,
+      "latency_ms": 116.7,
+      "text": "Who is the current Prime Minister of the United Kingdom?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9933,
+      "latency_ms": 116.1,
+      "text": "Convert five hundred US dollars to Indian rupees."
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9959,
+      "latency_ms": 104.4,
+      "text": "What is the weather like in Kochi?"
+    },
+    {
+      "lang": "en_in",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9924,
+      "latency_ms": 103.2,
+      "text": "Tell me the latest cricket news."
+    },
+    {
+      "lang": "en_in",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9987,
+      "latency_ms": 117.6,
+      "text": "Set a reminder for ten minutes to drink water."
+    },
+    {
+      "lang": "en_in",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9841,
+      "latency_ms": 106.0,
+      "text": "What can you help me with today?"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.3775,
+      "latency_ms": 122.6,
+      "text": "मुझे जानना है कि आज मौसम कैसा है, मतलब"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0159,
+      "latency_ms": 119.6,
+      "text": "एक मिनट, क्या आप मुझे बता सकते हैं कि"
+    },
+    {
+      "lang": "hi",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0331,
+      "latency_ms": 114.6,
+      "text": "दरअसल मैं पूछना चाहता था कि कल दिल्ली से"
+    },
+    {
+      "lang": "hi",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.023,
+      "latency_ms": 106.0,
+      "text": "थोड़ा सोचने दो, महाराष्ट्र के मुख्यमंत्री का"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.8808,
+      "latency_ms": 97.0,
+      "text": "क्या तुम मुझे समय बता सकते हो, अरे"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.1067,
+      "latency_ms": 96.2,
+      "text": "मुझे एक रिमाइंडर सेट करना है क्योंकि"
+    },
+    {
+      "lang": "hi",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0046,
+      "latency_ms": 115.1,
+      "text": "सुनो, मुझे चेक करना है कि मुंबई और"
+    },
+    {
+      "lang": "hi",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.7773,
+      "latency_ms": 111.3,
+      "text": "अभी ताज़ा खबर क्या है, मतलब"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.018,
+      "latency_ms": 103.3,
+      "text": "क्या आप बता पाएंगे कि भारत के"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0036,
+      "latency_ms": 102.7,
+      "text": "मैं सोच रहा था कि आज शाम को"
+    },
+    {
+      "lang": "hi",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.989,
+      "latency_ms": 92.8,
+      "text": "दिल्ली में अभी मौसम कैसा है?"
+    },
+    {
+      "lang": "hi",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.6225,
+      "latency_ms": 113.3,
+      "text": "महाराष्ट्र के मुख्यमंत्री कौन हैं?"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9941,
+      "latency_ms": 106.5,
+      "text": "लंदन में अभी क्या समय हो रहा है?"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9859,
+      "latency_ms": 102.4,
+      "text": "पांच मिनट का टाइमर लगा दो।"
+    },
+    {
+      "lang": "hi",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9903,
+      "latency_ms": 103.2,
+      "text": "मुंबई का मौसम बताओ।"
+    },
+    {
+      "lang": "hi",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9914,
+      "latency_ms": 90.9,
+      "text": "नमस्ते, आप कैसे हैं?"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.989,
+      "latency_ms": 101.8,
+      "text": "भारत की राजधानी क्या है?"
+    },
+    {
+      "lang": "hi",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9876,
+      "latency_ms": 102.1,
+      "text": "आज की ताज़ा खबर क्या है?"
+    },
+    {
+      "lang": "hi",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.989,
+      "latency_ms": 102.8,
+      "text": "कोच्चि में बारिश हो रही है क्या?"
+    },
+    {
+      "lang": "hi",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.5927,
+      "latency_ms": 105.4,
+      "text": "दो सौ डॉलर कितने रुपये होते हैं?"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9924,
+      "latency_ms": 116.8,
+      "text": "இன்னைக்கு சென்னையில வெதர் எப்படி இருக்கு, அதாவது"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0141,
+      "latency_ms": 114.4,
+      "text": "ஒரு நிமிஷம், எனக்கு தெரிஞ்சுக்கணும் என்னன்னா"
+    },
+    {
+      "lang": "ta",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.3208,
+      "latency_ms": 114.3,
+      "text": "தமிழ்நாட்டு முதலமைச்சர் யாருன்னு, அதாவது"
+    },
+    {
+      "lang": "ta",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0474,
+      "latency_ms": 114.1,
+      "text": "கொஞ்சம் யோசிக்கிறேன், நாளைக்கு காலைல"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0759,
+      "latency_ms": 102.4,
+      "text": "டெல்லிக்கும் மும்பைக்கும் இடையில"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.8176,
+      "latency_ms": 112.3,
+      "text": "எனக்கு ஒரு ரிமைண்டர் செட் பண்ணணும் ஏன்னா"
+    },
+    {
+      "lang": "ta",
+      "condition": "noise",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.2451,
+      "latency_ms": 105.8,
+      "text": "இப்போ லண்டன்ல மணி என்னன்னு, உம்"
+    },
+    {
+      "lang": "ta",
+      "condition": "echo",
+      "expected": "WAIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9399,
+      "latency_ms": 117.6,
+      "text": "கடைசி நியூஸ் என்னன்னு பார்க்க முடியுமா, அதாவது"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.3208,
+      "latency_ms": 105.9,
+      "text": "அமெரிக்க டாலர் மதிப்பு எவ்வளவுன்னு"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "WAIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.5622,
+      "latency_ms": 101.5,
+      "text": "நான் என்ன கேட்க வந்தேன்னா"
+    },
+    {
+      "lang": "ta",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9526,
+      "latency_ms": 105.1,
+      "text": "சென்னையில இப்போ வெதர் எப்படி இருக்கு?"
+    },
+    {
+      "lang": "ta",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0373,
+      "latency_ms": 92.9,
+      "text": "தமிழ்நாட்டு முதலமைச்சர் யாரு?"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.6792,
+      "latency_ms": 101.7,
+      "text": "லண்டன்ல இப்போ மணி என்ன?"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.3486,
+      "latency_ms": 105.6,
+      "text": "அஞ்சு நிமிஷத்துக்கு டைமர் வைங்க."
+    },
+    {
+      "lang": "ta",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.7549,
+      "latency_ms": 101.3,
+      "text": "மும்பை வெதர் சொல்லுங்க."
+    },
+    {
+      "lang": "ta",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.7311,
+      "latency_ms": 105.9,
+      "text": "வணக்கம், எப்படி இருக்கீங்க?"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.0373,
+      "latency_ms": 102.6,
+      "text": "இந்தியாவின் தலைநகரம் எது?"
+    },
+    {
+      "lang": "ta",
+      "condition": "clean",
+      "expected": "COMMIT",
+      "pred": "COMMIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.9241,
+      "latency_ms": 101.9,
+      "text": "இன்னைக்கு முக்கிய செய்தி என்ன?"
+    },
+    {
+      "lang": "ta",
+      "condition": "noise",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.133,
+      "latency_ms": 101.9,
+      "text": "கொச்சியில மழை பெய்யுதா?"
+    },
+    {
+      "lang": "ta",
+      "condition": "echo",
+      "expected": "COMMIT",
+      "pred": "WAIT",
+      "baseline_pred": "COMMIT",
+      "prob_complete": 0.6792,
+      "latency_ms": 142.7,
+      "text": "நீங்க எனக்கு என்ன உதவி செய்ய முடியும்?"
+    }
+  ]
+}

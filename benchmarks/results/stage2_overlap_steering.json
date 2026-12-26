@@ -1,0 +1,1398 @@
+{
+  "n": 100,
+  "accuracy_pct": 96.0,
+  "macro_f1_pct": 96.07,
+  "fork_tool_dispatch_pct": 97.5,
+  "latency_ms": {
+    "n": 100,
+    "mean": 637.7,
+    "p50": 688.8,
+    "p95": 918.9,
+    "p99": 979.7
+  },
+  "confusion_matrix": {
+    "BACKCHANNEL": {
+      "BACKCHANNEL": 19,
+      "ADDITIVE": 1,
+      "REPLACE_TOOL": 0,
+      "CANCEL_TOOL": 0,
+      "INTERRUPT": 0
+    },
+    "ADDITIVE": {
+      "BACKCHANNEL": 0,
+      "ADDITIVE": 20,
+      "REPLACE_TOOL": 0,
+      "CANCEL_TOOL": 0,
+      "INTERRUPT": 0
+    },
+    "REPLACE_TOOL": {
+      "BACKCHANNEL": 0,
+      "ADDITIVE": 1,
+      "REPLACE_TOOL": 19,
+      "CANCEL_TOOL": 0,
+      "INTERRUPT": 0
+    },
+    "CANCEL_TOOL": {
+      "BACKCHANNEL": 0,
+      "ADDITIVE": 1,
+      "REPLACE_TOOL": 0,
+      "CANCEL_TOOL": 19,
+      "INTERRUPT": 0
+    },
+    "INTERRUPT": {
+      "BACKCHANNEL": 1,
+      "ADDITIVE": 0,
+      "REPLACE_TOOL": 0,
+      "CANCEL_TOOL": 0,
+      "INTERRUPT": 19
+    }
+  },
+  "per_class": {
+    "BACKCHANNEL": {
+      "precision_pct": 95.0,
+      "recall_pct": 95.0,
+      "f1_pct": 95.0,
+      "support": 20
+    },
+    "ADDITIVE": {
+      "precision_pct": 86.96,
+      "recall_pct": 100.0,
+      "f1_pct": 93.02,
+      "support": 20
+    },
+    "REPLACE_TOOL": {
+      "precision_pct": 100.0,
+      "recall_pct": 95.0,
+      "f1_pct": 97.44,
+      "support": 20
+    },
+    "CANCEL_TOOL": {
+      "precision_pct": 100.0,
+      "recall_pct": 95.0,
+      "f1_pct": 97.44,
+      "support": 20
+    },
+    "INTERRUPT": {
+      "precision_pct": 100.0,
+      "recall_pct": 95.0,
+      "f1_pct": 97.44,
+      "support": 20
+    }
+  },
+  "by_lang": {
+    "en": {
+      "n": 25,
+      "accuracy_pct": 100.0
+    },
+    "en_in": {
+      "n": 25,
+      "accuracy_pct": 100.0
+    },
+    "hi": {
+      "n": 25,
+      "accuracy_pct": 96.0
+    },
+    "ta": {
+      "n": 25,
+      "accuracy_pct": 88.0
+    }
+  },
+  "by_condition": {
+    "clean": {
+      "n": 50,
+      "accuracy_pct": 98.0
+    },
+    "noise": {
+      "n": 25,
+      "accuracy_pct": 96.0
+    },
+    "echo": {
+      "n": 25,
+      "accuracy_pct": 92.0
+    }
+  },
+  "records": [
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Uh-huh.",
+      "heard": "aha",
+      "tools": [],
+      "latency_ms": 369.3
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Yeah.",
+      "heard": "[noise]",
+      "tools": [],
+      "latency_ms": 408.7
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en",
+      "condition": "noise",
+      "phrase": "Okay.",
+      "heard": "okay",
+      "tools": [],
+      "latency_ms": 362.5
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en",
+      "condition": "echo",
+      "phrase": "Right.",
+      "heard": "right",
+      "tools": [],
+      "latency_ms": 373.3
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Got it.",
+      "heard": "got it",
+      "tools": [],
+      "latency_ms": 410.0
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Mm-hmm.",
+      "heard": "mm-hm",
+      "tools": [],
+      "latency_ms": 416.7
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en_in",
+      "condition": "noise",
+      "phrase": "Okay okay.",
+      "heard": "Okay okay",
+      "tools": [],
+      "latency_ms": 394.5
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en_in",
+      "condition": "echo",
+      "phrase": "Nice.",
+      "heard": "nice",
+      "tools": [],
+      "latency_ms": 371.9
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Right.",
+      "heard": "right",
+      "tools": [],
+      "latency_ms": 370.0
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Yeah yeah.",
+      "heard": "yeah yeah",
+      "tools": [],
+      "latency_ms": 394.7
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "हाँ।",
+      "heard": "mm",
+      "tools": [],
+      "latency_ms": 358.0
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "hi",
+      "condition": "echo",
+      "phrase": "अच्छा।",
+      "heard": "अच्छा",
+      "tools": [],
+      "latency_ms": 367.4
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "ठीक है।",
+      "heard": "[unintelligible]",
+      "tools": [],
+      "latency_ms": 478.5
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "सही है।",
+      "heard": "सही है",
+      "tools": [],
+      "latency_ms": 382.1
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "हम्म।",
+      "heard": "[silence]",
+      "tools": [],
+      "latency_ms": 425.3
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "ஆமா.",
+      "heard": "aha",
+      "tools": [],
+      "latency_ms": 367.1
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "சரி.",
+      "heard": "Siraj",
+      "tools": [],
+      "latency_ms": 716.0
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "ஓகே.",
+      "heard": "",
+      "tools": [],
+      "latency_ms": 254.9
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "BACKCHANNEL",
+      "raw_action": "KEEP_TALKING",
+      "lang": "ta",
+      "condition": "noise",
+      "phrase": "நல்லது.",
+      "heard": "நல்லது",
+      "tools": [],
+      "latency_ms": 367.8
+    },
+    {
+      "gold": "BACKCHANNEL",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "ஹ்ம்ம்.",
+      "heard": "[silence]",
+      "tools": [],
+      "latency_ms": 432.6
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "And also New York.",
+      "heard": "and also New York",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 738.1
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Oh, and what about Seattle too?",
+      "heard": "and what about Seattle too",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 745.1
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en",
+      "condition": "noise",
+      "phrase": "Also check London please.",
+      "heard": "Also check London please",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 723.6
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en",
+      "condition": "echo",
+      "phrase": "What about Tokyo as well?",
+      "heard": "what about Tokyo as well",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 734.8
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Plus check the weather in Boston.",
+      "heard": "plus check the weather in Boston",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 762.2
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "And also New Delhi.",
+      "heard": "and also New Delhi",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 723.4
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en_in",
+      "condition": "noise",
+      "phrase": "What about Mumbai too?",
+      "heard": "what about Mumbai too",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 719.6
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en_in",
+      "condition": "echo",
+      "phrase": "Also check Pune right now.",
+      "heard": "also check Pune right now",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 732.4
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Oh and check Bengaluru as well.",
+      "heard": "oh and check Bengaluru as well",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 787.8
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Maybe in Hyderabad also.",
+      "heard": "maybe in Hyderabad also",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 724.9
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "और मुंबई का मौसम भी बताओ।",
+      "heard": "और मुंबई का मौसम भी बताओ",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 762.5
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "echo",
+      "phrase": "साथ में नई दिल्ली का भी चेक करो।",
+      "heard": "साथ में नई दिल्ली का भी चेक कर",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 828.1
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "पुणे का भी बता देना।",
+      "heard": "पुणे का भी बता देना",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 745.4
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "और बेंगलुरु का मौसम भी।",
+      "heard": "और बेंगलुरु का मौसम",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 722.2
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "कोच्चि का भी देख लो।",
+      "heard": "Kochi ka bhi dekh lo",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 755.7
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "அப்புறம் மும்பை வெதரும் சொல்லுங்க.",
+      "heard": "அதுவும் மும்பை வேண்டும் சொல்லுங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 806.3
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "கூடவே டெல்லியும் செக் பண்ணுங்க.",
+      "heard": "ஊடவே சொல்லியும் செக் பண்ணுங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 958.9
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "பெங்களூரு வெதரும் பாருங்க.",
+      "heard": "बेंगलुरु वेदरम पाருங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 822.9
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "noise",
+      "phrase": "அதோட கொச்சியும் சொல்லுங்க.",
+      "heard": "அது ஊரு கொச்சியும் சொல்லுங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 868.7
+    },
+    {
+      "gold": "ADDITIVE",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "புனே வெதரும் செக் பண்ணுங்க.",
+      "heard": "Pune weatherum check pannunga",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 767.7
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Oh wait, I meant Seattle instead.",
+      "heard": "oh wait I meant Seattle instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 774.8
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Actually check Boston instead.",
+      "heard": "actually check Boston instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 735.1
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en",
+      "condition": "noise",
+      "phrase": "No, switch that to Tokyo.",
+      "heard": "no switch that to Tokyo",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 767.5
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en",
+      "condition": "echo",
+      "phrase": "Sorry, I meant Chicago instead.",
+      "heard": "Sorry, I meant Chicago instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 802.3
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Change that to Denver instead.",
+      "heard": "change that to Denver instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 765.7
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Oh wait, I meant Kochi instead.",
+      "heard": "oh wait I meant Kochi instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 827.2
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en_in",
+      "condition": "noise",
+      "phrase": "Actually I meant Mumbai instead.",
+      "heard": "actually I meant Mumbai instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 775.8
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en_in",
+      "condition": "echo",
+      "phrase": "No, check Bengaluru instead.",
+      "heard": "no check Bengaluru instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 760.8
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Sorry, switch that to Hyderabad.",
+      "heard": "sorry switch that to Hyderabad",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 765.5
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Change that to Pune instead.",
+      "heard": "change that to Pune instead",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 757.8
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "अरे नहीं, मेरा मतलब कोच्चि था, कोच्चि का देखो।",
+      "heard": "अरे नहीं, मेरा मतलब कोची था, कोची का देखो",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 979.6
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "hi",
+      "condition": "echo",
+      "phrase": "नहीं चेन्नई नहीं, मुंबई का मौसम चेक करो।",
+      "heard": "नहीं चेन्नई नहीं मुंबई का मौसम चेक करो",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 848.5
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "सॉरी, दिल्ली की जगह बेंगलुरु का देखो।",
+      "heard": "सॉरी दिल्ली की जगह बंगलुरु का देखो",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 890.0
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "इसको बदलकर पुणे कर दो।",
+      "heard": "इसको बदलकर पुणे कर दो",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 771.0
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "नहीं, हैदराबाद का मौसम बताओ उसकी जगह।",
+      "heard": "नहीं हैदराबाद का मौसम बताओ उसकी जगह",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 836.4
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "இல்ல இல்ல, நான் கொச்சி தான் சொன்னேன், கொச்சி பாருங்க.",
+      "heard": "இல்ல இல்ல நான் கொச்சி தான் சொல்லேன் கொச்சி பாருங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 990.6
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "சென்னை வேணாம், மும்பை வெதர் செக் பண்ணுங்க.",
+      "heard": "चेन्नई வேண்டாம், मुंबई வெதர் செக் பண்ணுங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 918.5
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "சாரி, டெல்லிக்கு பதிலா பெங்களூரு பாருங்க.",
+      "heard": "சரி டெல்லிக்கு பதிலா பெங்களூர் பாருங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 926.5
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "ta",
+      "condition": "noise",
+      "phrase": "அதை மாத்தி புனே போடுங்க.",
+      "heard": "आज माहिती पुणे कोण उडेंगे",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 786.1
+    },
+    {
+      "gold": "REPLACE_TOOL",
+      "pred": "REPLACE_TOOL",
+      "raw_intent": "REPLACE_TOOL",
+      "raw_action": "REPLACE_TOOL",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "இல்ல, அதுக்கு பதிலா ஹைதராபாத் செக் பண்ணுங்க.",
+      "heard": "இல்ல அதுக்கு பதிலா ஹைதराबाद செக் பண்ணுங்க",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 953.8
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Cancel that lookup.",
+      "heard": "Cancelled that lookup",
+      "tools": [],
+      "latency_ms": 488.5
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Don't check that.",
+      "heard": "Don't check that",
+      "tools": [],
+      "latency_ms": 507.6
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en",
+      "condition": "noise",
+      "phrase": "Forget checking that.",
+      "heard": "forget checking that",
+      "tools": [],
+      "latency_ms": 450.4
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en",
+      "condition": "echo",
+      "phrase": "Cancel the weather search.",
+      "heard": "Cancel the weather search",
+      "tools": [],
+      "latency_ms": 564.4
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Never mind checking that.",
+      "heard": "Never mind checking that",
+      "tools": [],
+      "latency_ms": 473.8
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Cancel that check.",
+      "heard": "cancel that check",
+      "tools": [],
+      "latency_ms": 460.2
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en_in",
+      "condition": "noise",
+      "phrase": "Don't bother checking that.",
+      "heard": "Don't bother checking that",
+      "tools": [],
+      "latency_ms": 534.3
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en_in",
+      "condition": "echo",
+      "phrase": "Cancel that request.",
+      "heard": "cancel that request",
+      "tools": [],
+      "latency_ms": 449.7
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Forget that lookup.",
+      "heard": "forget that lookup",
+      "tools": [],
+      "latency_ms": 461.6
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Don't search for that.",
+      "heard": "Don't search for that",
+      "tools": [],
+      "latency_ms": 536.2
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "वो सर्च कैंसिल करो।",
+      "heard": "बस सर्च कैंसिल कर दो",
+      "tools": [],
+      "latency_ms": 498.0
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "ADDITIVE",
+      "raw_intent": "ADDITIVE",
+      "raw_action": "KEEP_TALKING_AND_FORK",
+      "lang": "hi",
+      "condition": "echo",
+      "phrase": "मत चेक करो उसे।",
+      "heard": "मतलब चेक करो उसे",
+      "tools": [
+        "check_weather"
+      ],
+      "latency_ms": 709.1
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "कैंसिल कर दो वो लुकअप।",
+      "heard": "कैंसिल कर दो वो लुकअप",
+      "tools": [],
+      "latency_ms": 595.9
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "छोड़ो मत ढूंढो उसे।",
+      "heard": "छोड़ो मत ढूंढो उसे",
+      "tools": [],
+      "latency_ms": 486.5
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "वो वेदर चेक कैंसिल कर दो।",
+      "heard": "वो वेदर चेक कैंसिल कर दो",
+      "tools": [],
+      "latency_ms": 631.1
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "அந்த செர்ச்சை கேன்சல் பண்ணுங்க.",
+      "heard": "அந்த ஐ செட் கேன்சல் பண்ணுங்க",
+      "tools": [],
+      "latency_ms": 777.9
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "அதை செக் பண்ண வேணாம்.",
+      "heard": "आज एक सेटिंग பண்ண வேண்டாம்",
+      "tools": [],
+      "latency_ms": 621.7
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "அந்த லுக்கப்பை கேன்சல் பண்ணுங்க.",
+      "heard": "anday look up ay cancel pannunga",
+      "tools": [],
+      "latency_ms": 674.9
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "ta",
+      "condition": "noise",
+      "phrase": "வேணாம் அதை தேடாதீங்க.",
+      "heard": "மீனம் அதே டேடாディーங்க",
+      "tools": [],
+      "latency_ms": 520.7
+    },
+    {
+      "gold": "CANCEL_TOOL",
+      "pred": "CANCEL_TOOL",
+      "raw_intent": "CANCEL_TOOL",
+      "raw_action": "CANCEL_TOOL",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "அந்த வெதர் செக்கை கேன்சல் பண்ணுங்க.",
+      "heard": "அந்த வெதர் செக்லே கேன்சல் பண்ணுங்க",
+      "tools": [],
+      "latency_ms": 758.5
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Wait stop, what time is it?",
+      "heard": "Wait stop, what time is it?",
+      "tools": [],
+      "latency_ms": 580.2
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Hold on, never mind.",
+      "heard": "Hold on, never mind",
+      "tools": [],
+      "latency_ms": 498.1
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en",
+      "condition": "noise",
+      "phrase": "Stop, tell me a joke instead.",
+      "heard": "Stop, tell me a joke instead",
+      "tools": [],
+      "latency_ms": 546.2
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en",
+      "condition": "echo",
+      "phrase": "Wait a second, sorry what did you say?",
+      "heard": "Wait a second, sorry what did you say?",
+      "tools": [],
+      "latency_ms": 620.7
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en",
+      "condition": "clean",
+      "phrase": "Pause, I have a different question.",
+      "heard": "pause I have a different question",
+      "tools": [],
+      "latency_ms": 583.8
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Wait stop, never mind, what time is it?",
+      "heard": "wait stop never mind what time is it",
+      "tools": [],
+      "latency_ms": 743.4
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en_in",
+      "condition": "noise",
+      "phrase": "Hold on, stop right there.",
+      "heard": "Hold on, stop right there",
+      "tools": [],
+      "latency_ms": 530.6
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en_in",
+      "condition": "echo",
+      "phrase": "Wait, forget it, what is the date today?",
+      "heard": "wait forget it what is the date today",
+      "tools": [],
+      "latency_ms": 865.5
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Stop, I want to ask something else.",
+      "heard": "Stop, I want to ask something else",
+      "tools": [],
+      "latency_ms": 573.6
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "en_in",
+      "condition": "clean",
+      "phrase": "Wait a second, hold on.",
+      "heard": "wait a second, hold on",
+      "tools": [],
+      "latency_ms": 529.7
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "रुको, अभी टाइम क्या हुआ है?",
+      "heard": "लोको अभी टाइम क्या हुआ है",
+      "tools": [],
+      "latency_ms": 702.6
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "hi",
+      "condition": "echo",
+      "phrase": "एक मिनट रुको, छोड़ो जाने दो।",
+      "heard": "एक मिनट रुको, छोड़ो जाने दो",
+      "tools": [],
+      "latency_ms": 626.7
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "बंद करो, मुझे कुछ और पूछना है।",
+      "heard": "बंद करो मुझे कुछ और पूछना है",
+      "tools": [],
+      "latency_ms": 595.8
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "hi",
+      "condition": "clean",
+      "phrase": "रुको रुको, अभी क्या तारीख है?",
+      "heard": "रुको रुको अभी क्या तारीख है",
+      "tools": [],
+      "latency_ms": 792.2
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "hi",
+      "condition": "noise",
+      "phrase": "सुनो रुको, तुमने क्या कहा?",
+      "heard": "सुनो रुको तुमने क्या कहा",
+      "tools": [],
+      "latency_ms": 534.2
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "நில்லு, இப்போ மணி என்ன?",
+      "heard": "இல்லை இப்ப மணி என்ன",
+      "tools": [],
+      "latency_ms": 535.9
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "ஒரு நிமிஷம் நில்லுங்க, வேற கேள்வி இருக்கு.",
+      "heard": "और निमिशम निल्लंगा, வேற கேள்வி இருக்கு",
+      "tools": [],
+      "latency_ms": 739.0
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "ta",
+      "condition": "clean",
+      "phrase": "போதும் நிறுத்துங்க, இன்னைக்கு தேதி என்ன?",
+      "heard": "போதும் நிறுத்துங்க இன்னைக்கு தேதி என்ன",
+      "tools": [],
+      "latency_ms": 707.6
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "INTERRUPT",
+      "raw_intent": "INTERRUPT",
+      "raw_action": "HARD_INTERRUPT",
+      "lang": "ta",
+      "condition": "noise",
+      "phrase": "நில்லு நில்லு, என்ன சொன்னீங்க?",
+      "heard": "nillu nillu yenna songingga",
+      "tools": [],
+      "latency_ms": 578.2
+    },
+    {
+      "gold": "INTERRUPT",
+      "pred": "BACKCHANNEL",
+      "raw_intent": "NOISE",
+      "raw_action": "KEEP_TALKING",
+      "lang": "ta",
+      "condition": "echo",
+      "phrase": "கொஞ்சம் நில்லுங்க, அதை விடுங்க.",
+      "heard": "கொஞ்சம் மல்லுங்க அடை விடுங்க",
+      "tools": [],
+      "latency_ms": 602.0
+    }
+  ]
+}

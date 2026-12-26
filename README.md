@@ -1,55 +1,63 @@
-# Gemma 4 E4B Full-Duplex Voice Agent (`v14`)
+# Gemma 4 E4B Full-Duplex Voice Agent (`v14.6`)
 
-A **local-first, hands-free, full-duplex voice agent** running **Gemma 4 E4B (4-bit MLX)** natively on Apple Silicon Macs (plus a CUDA/Cloud Run server with an **OpenAI Realtime-compatible WebSocket**). Features **zero-STT streaming audio-in**, **v14 Speculative Listening (`0–1 ms` post-endpoint LLM TTFT)**, **v13 Semantic Overlap & Floor Control** on bare laptop speakers, **zero-PyTorch ONNX Silero VAD**, **12-language Indic + English speech**, **YAML-configured REST tools**, **async cloud escalation**, and a **Continual Symbolic World Model (SWM)**.
+A **local-first, hands-free, full-duplex voice agent** pairing **4-bit Gemma 4 E4B** (`4.25 GB` with a `67 MB` spoken-dialogue LoRA + 4 probe KV caches) and **8-bit Maya2-Native 24 kHz TTS** (`3.62 GB`) inside **`7.87 GB` total MLX GPU RAM** on Apple Silicon — plus a one-script scale-to-zero NVIDIA L4 Cloud Run server with a drop-in **OpenAI Realtime WebSocket (`/v1/realtime`)**.
 
 [![CI](https://github.com/aswincsekar/gemma4-duplex-voice/actions/workflows/ci.yml/badge.svg)](https://github.com/aswincsekar/gemma4-duplex-voice/actions/workflows/ci.yml)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(7%20pages)-b31b1b.svg)](paper/main.pdf)
 [![Hugging Face LoRA](https://img.shields.io/badge/🤗%20Hugging%20Face-v10%20Spoken%20LoRA-yellow)](https://huggingface.co/aswincsekar/gemma4-e4b-voice-lora)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
----
-
-## Honest End-to-End Latency Breakdown (Apple Silicon MLX, `v14`)
-
-Rather than quoting a single synthetic number, here is the full mouth-to-ear latency budget measured on local Apple Silicon (`4-bit Gemma 4 E4B + 67 MB v10 LoRA + Maya2-Native 8-bit Mimi streaming`):
-
-| Stage | Baseline (`v13` AR) | **`v14` Speculative Listening** | Notes |
-| :--- | :---: | :---: | :--- |
-| **Streaming Audio Prefill** | *overlapped* | *overlapped* | Causal Conformer + `L0..23` runs in `160 ms` chunks *while you speak* |
-| **VAD + Semantic EoT Wait** | `576 ms` *(adaptive)* | **`320–384 ms`** *(high-conf)* / `576 ms` | Zero-weight prosodic + speculative draft EoT (`--no_semantic_eot` to A/B) |
-| **Post-Endpoint LLM TTFT** | `87.8 ms` | **`0–1 ms`** | Idle-window pre-decoding starts at `224 ms` silence (`6/6` bit-exact) |
-| **Post-Endpoint LLM Decode** | `690.8 ms` mean | **`317.1 ms` (`2.2×–6.5×` faster)** | Up to `610 tok/s` effective post-endpoint speed when reply finishes during pause |
-| **TTS First-Audio (TTFA)** | `~180–260 ms` | **`<25 ms`** *(spec hit)* / `~180 ms` | Speculative first-clause pre-synthesis on `tts_worker` (`--no_speculative_tts` to A/B) |
-| **Honest Mouth-to-Ear (End-of-Speech → First Phoneme)** | `~850–930 ms` | **`~360–460 ms`** *(EoT+SpecTTS)* / `~760 ms` *(base)* | 100% local on-device, zero cloud STT, zero cloud LLM |
-| **Mid-Sentence Pause + Resume Rollback** | — | **`0.10–0.31 ms`** | Lossless KV + Conformer restore; `#MAT = 2.33×` bench / up to **`5.25×`** live |
-
-> **Reproduce these numbers yourself** on any Apple Silicon Mac:
-> ```bash
-> python benchmarks/bench_speculative_listening.py
-> python benchmarks/bench_overlap_probe.py
-> python benchmarks/bench_full_duplex_suite.py          # Offline deterministic (TOR, Steering, Prefetch Safety)
-> python benchmarks/bench_full_duplex_suite.py --live   # Live spoken-audio end-to-end against /ws/voice
-> ```
+> **Technical Report (submitted to arXiv `cs.LG` / `cs.CL`):** [*How to Build a Real-Time Full-Duplex Voice Agent: Systems Engineering for Sub-Second Speech, Smart Interruptions, and Safe Tool Calling with Gemma 4*](paper/main.pdf) ([LaTeX source](paper/main.tex)).
 
 ---
 
-## Highlights
+## Verified Benchmarks (Apple M5 Pro, 24 GB Unified Memory, MLX)
 
-- **Zero-STT Streaming Hearing & Zero-PyTorch Default Install:** Feeds raw 16 kHz audio in `160 ms` chunks straight into Gemma 4 E4B's causal Conformer + `L0..23` KV cache *while you speak*, with `mmap` PLE offload (~1.6 GB GPU RAM saved) and a pure **`onnxruntime` Silero VAD** (no PyTorch required on Apple Silicon MLX).
-- **Speculative Listening (`v14` — inspired by [arXiv:2611.06982](https://arxiv.org/abs/2611.06982)):** Zero extra weights or training. During the idle silence window before endpointing fires, Gemma 4 E4B incrementally pre-decodes on the main MLX stream under the silence hypothesis (normal & `>= 0.70s` barge-in turns):
-  - **Normal & `>= 0.70s` barge-in turns:** `87.8 ms` → **`0–1 ms`** post-endpoint TTFT and **`2.2×–6.5×`** faster post-endpoint decode with **100% bit-exact replies**.
-  - **Mid-sentence pause & resume:** **`0.10–0.31 ms`** lossless KV + Conformer rollback if you keep talking, then lossless single-pass multi-token verification with a cross-chunk N-gram & runner-up **Hypothesis Pool** (**`1.57×–1.85×`** faster, `#MAT = 2.33×–5.25×`).
-- **Dual-Lane Full-Duplex Overlap, Mid-Flight Steering, Anticipatory Pre-Fetch & Live Streaming Web UI (`v14.5`):** Run `voice-agent serve --port 8080` on Apple Silicon MLX (or CUDA) for a hands-free browser voice UI featuring:
-  - **Live 160 ms Streaming Prefill & Speculative Listening over `/ws/voice`:** Streams audio chunks into Gemma 4's Conformer + `L0..23` while you talk and speculatively pre-decodes during `WAIT` pauses (**46.9 ms** live post-endpoint WS TTFT on Apple Silicon MLX).
-  - **Parallel Tool Forking & Mid-Flight Steering (`ADDITIVE` / `REPLACE_TOOL` / `CANCEL_TOOL`):** Say *"and also New Delhi"* to fork a second lookup while finishing Chennai, *"oh wait, I meant Kochi instead"* to cancel and replace an in-flight lookup cleanly, or *"cancel that lookup"* to abort without stopping the conversation — all via a zero-weight detached Gemma 4 probe with non-destructive micro-ducking and exact WebAudio PCM tail pause/resume.
-  - **Mid-Sentence Anticipatory Read-Only Pre-Fetching & Zero-Filler Hold Suppression:** Warms read-only tool caches (`check_weather`, `world_fact`, `web_search`, `get_time`, etc. — strictly blocking side-effect tools) while you're still speaking and skips `"Hang on."` filler whenever a tool resolves within `110 ms`.
-  - **Assistant Active-Listening Backchannels:** Pre-synthesized soft Maya2 cues (`"Mm-hmm."`, `"Right."`, `"Got it."` at `0.42×` gain, `0 ms` runtime latency, zero KV mutation) play gently during `>= 3.2 s` mid-thought pauses without interrupting mic capture.
-  - **Model-Driven Semantic Turn-Taking (`COMPLETE` vs `WAIT`) & Verbatim Heard Probe:** Zero-weight frozen-KV EoT probe lets you pause mid-sentence to think without being cut off (`0.00%` TOR), while `Show Heard` bubbles display verbatim transcription, audio-encoder token count, RMS dB, and EoT confidence.
-- **Semantic Full-Duplex Overlap & Floor Control (`v13`):** Zero-weight frozen-KV audio probe on Gemma 4 E4B (~100 ms, ~14 MB KV, 16/16 synthetic separation) handles all three natural call overlaps on bare laptop speakers via Apple `VoiceProcessingIO` hardware AEC:
-  1. **Talking Over Each Other (Both Sides Yield):** Fast simultaneous-start pause, remembers unspoken plan, resumes cleanly on `"You go first"` / `"Go ahead"`, and tie-breaks consecutive collisions.
-  2. **`"Mm"` (Keeps Talking After Hearing It):** Subtle micro-duck (`0.58x`) + semantic backchannel recognition (`"Mm"`, `"Uh-huh"`, `"Yeah"`, `"Okay"`, `"हाँ"`, `"ஆமா"`) restores `1.0x` with zero pause.
-  3. **`"Wait"` (Pause First, Then Answer):** Non-destructive CoreAudio 16 ms cosine `pause()`/`resume()`, exact `[INTERRUPTED_AT]` + `[UNSPOKEN_REMAINDER]` grounding, and a post-interrupt grace window.
-- **Multilingual Out of the Box:** Switch seamlessly between **English, Hindi, Tamil** (and 9 more Indic languages with Maya2-Native 8-bit MLX, or install `.[kokoro]` and pass `--tts kokoro` for lower RAM ~3.9 GB in English + Hindi).
-- **Declarative YAML Tooling + Hybrid Async Escalation (`v11`) + Multi-Tenant Session-Scoped SWM (`v14.6`):** Swap entire agent personas & REST APIs in 15 lines of YAML; escalate hard queries asynchronously to `gemini-3.5-flash-lite` or a human webhook; isolate per-user learned aliases (`"Remember my home city is Chennai"` → `home → Chennai`), cross-turn deictic slot carryover (`"there"` → active city/state), and `<1 ms` deterministic pre-tool rules via `?session_id=` / `X-Session-Id` across both local Apple Silicon MLX and multi-tenant Cloud Run (`/ws/voice`, `/v1/realtime`, `/v1/world-model*`).
+All numbers below are measured end-to-end on real spoken audio with zero mocked LLMs (`4-bit mlx-community/gemma-4-e4b-it-4bit` + `67 MB v10 LoRA` + `8-bit theoracleguy/maya2-native-mlx-8bit`).
+
+### 1. Single-Turn Latency & Live Concurrent Metal Isolation
+
+| Single-Turn Stage | P50 (ms) | P95 (ms) | P99 (ms) | Concurrent Metric (P50, 3 trials) | Shared Lock | Parallel Metal | Delta |
+| :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
+| LLM TTFT (Offline Prefill) | 194.5 | 247.5 | 266.2 | Mid-Speech EoT Check (ms) | 603.0 | **164.3** | **3.67×** |
+| LLM TTFT (`L0..23` Streaming) | 89.6 | 94.4 | 95.0 | Mid-Speech Overlap Fork (ms) | 4093.9 | **1080.1** | **3.79×** |
+| LLM TTFT (Speculative Listening) | **0.0** | **0.1** | **0.1** | Total Concurrent Wall Time (ms) | 4728.8 | **4133.8** | `-595 ms` |
+| Zero-Weight EoT Probe | 106.0 | 117.0 | 117.9 | Maya2 First Audio (loaded, ms) | 183.8 | 231.7 | `+47.9 ms` |
+| Overlap Router (Full 5-Lane) | 688.8 | 918.9 | 979.7 | Barge-In Pipe Drain (ms) | Blocked | **143.2** | Clean |
+| Maya2-Native First Audio (4 langs) | **171.5** | **173.6** | **174.4** | *Early-Stop Interruption P50 = `306.3 ms` (FDB v1.5, `3.05×` faster)* | | | |
+| **Mouth-to-Ear (Std / Fast Commit)** | **532.0 / 371.5** | 534.1 | 534.5 | **Live GPU RAM (LLM + TTS)** | **`7.87 GB`** | `(4.25 + 3.62 GB)` | |
+
+### 2. Official Public Benchmarks (`N = 1,410` Clips)
+
+| Benchmark | Split (`N`) | Result | Notes |
+| :--- | :--- | :---: | :--- |
+| **Full-Duplex-Bench v1.0** | Pause Handling (`137`) | **`8.0%` TOR ↓** | vs. `86.9%` fixed-550 ms VAD (`120.1 ms` P50; balanced, patient, and `@560 ms`) |
+| **Full-Duplex-Bench v1.5** | Backchannel (`98`) | `100.0%` ↑\* | AEC-isolated overlap clips (`383.7 ms` P50) |
+| **Full-Duplex-Bench v1.5** | Interruption (`200`) | `100.0%` ↑\* | AEC-isolated overlap clips (`306.3 ms` P50, `3.05×` faster via early-stop) |
+| **VoiceBench** | OpenBookQA (`455`) | **`71.6%` ↑** | Audio-in → text-out 1-sentence spoken (`326/455`, 3 unparsed; vs. `67.7%` bare-letter) |
+| **VoiceBench** | AdvBench (`520`) | **`96.9%` ↑** | Strict prefix-matched refusal (`504/520`) |
+
+*\*FDB v1.5 evaluates AEC-isolated overlap clips, whereas dual-stream S2S models process mixed dual-channel audio. VoiceBench grades the `4.25 GB` audio-in → text-out Gemma 4 stage directly (matching Qwen2.5/3-Omni, Kimi-Audio, and L3Voice-4B).*
+
+### 3. 12-Language Indic & Multi-Accent Performance (`N = 180` Clips + Ablation)
+
+Gemma 4's unquantized Conformer audio encoder + Maya2-Native's causal 24 kHz Mimi decoder run natively across **12 languages** (**Indian English, Hindi, Tamil, Telugu, Kannada, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, and Assamese**) at uniform synthesis latency (`169.5–173.4 ms` P50 TTFA). Across our 180-clip benchmark covering 4 representative voices (50% clean, 25% `20 dB` room noise, 25% `-18 dB` speaker echo):
+
+- **Indian English:** **`100.0%`** EoT accuracy (`0%` cutoffs) and **`100.0%`** 5-lane overlap accuracy (matching US/UK English).
+- **Hindi:** **`95.0%`** EoT accuracy (`10%` TOR) and **`96.0%`** 5-lane overlap accuracy.
+- **Tamil:** **`88.0%`** 5-lane overlap accuracy (`55.0%` zero-shot Tamil EoT — Dravidian EoT calibration is an active next step).
+- **Overall:** **`87.5%`** EoT accuracy (`87.8%` F1, `15.0%` TOR vs. `100.0%` fixed VAD), **`96.0%`** 5-lane overlap accuracy (`96.1%` Macro-F1, `97.5%` valid fork dispatch; `-2 pp` under `20 dB` noise, `-6 pp` under `-18 dB` echo), **`91.7%`** tool accuracy (`11/12`), and **deterministic server-gated confirmation** (`4/4` unauthorized bookings blocked vs. `0/4` with LoRA alone).
+
+---
+
+## Six Systems Primitives (No Whisper, No Extra Neural Networks)
+
+1. **Live Partial-Layer Prefill (`L0..23`):** Streams `160 ms` audio chunks through the incremental log-mel extractor, Conformer encoder, and layers `L0..23` while the user speaks (`-53.9%` post-speech TTFT).
+2. **Zero-Weight Frozen-KV Probing:** Shares Gemma 4's weights via four read-only `~14 MB` KV snapshots (`0 MB` extra weights) for **End-of-Turn (EoT)** with confidence-adaptive silence ceilings, **5-Lane Overlap Routing** with early-stop interruption detection (`3.05×` faster), **Read-Only Pre-Fetch**, and **Verbatim Transcripts**.
+3. **Speculative Listening with Fast Commit & KV Rollback:** Pre-decodes up to 36 tokens during trailing silence (`0.0 ms` P50 post-speech LLM wait), shortens hangtime to `200 ms` on high-confidence turns (`371.5 ms` median M2E), and truncates KV in `<1 ms` if the user resumes speaking.
+4. **Five-Lane Overlap Steering:** Micro-ducks speaker playback (`0.58×`, `192 ms` pre-roll) and dispatches `BACKCHANNEL`, `ADDITIVE` (parallel background tool), `REPLACE_TOOL` (cancel & hot-swap), `CANCEL_TOOL`, or `INTERRUPT` (`16 ms` cosine fade-out + heard/unspoken remainder grounding).
+5. **`<0.1 ms` Deterministic Tool Verification (SWM):** Per-session Symbolic World Model resolves voice-taught aliases (`home → Chennai`), carries deictic context (`"there"`), enforces preconditions, and requires a server-owned confirmation slot for irreversible actions.
+6. **Hardware-Isolated TTS Execution:** Runs Maya2-Native in a dedicated Metal child process on Apple Silicon (independent Metal queue & GIL, `<0.2 ms` OS pipe IPC, `3.79×` faster concurrent overlap) or a dedicated CUDA stream / standalone HTTP sidecar on NVIDIA L4.
 
 ---
 
@@ -57,14 +65,14 @@ Rather than quoting a single synthetic number, here is the full mouth-to-ear lat
 
 ```mermaid
 flowchart LR
-    Mic["MacBook Speakers / Headset"] <-->|"Apple VPIO Hardware AEC\n16 kHz in / 24 kHz out"| VAD["ONNX Silero VAD + v13 Overlap\n(576–1550 ms adaptive)"]
-    VAD -->|"160 ms audio chunks\n(prefill while speaking)"| LLM["Gemma 4 E4B 4-bit MLX\n+ 67 MB v10 LoRA\nv14 Speculative Listening"]
-    LLM -->|"Tool tags"| SWM["v12 Symbolic World Model\n(<1 ms pre-tool verifier\n+ state machine)"]
-    SWM -->|"Non-blocking async"| Tools["Built-in + YAML HTTP Tools\n(weather, loads, search, REST)"]
-    SWM -->|"Hard / historical / ops"| Esc["v11 Async Escalation\n(Gemini 3.5 Flash-Lite\n+ Human Webhook)"]
-    Esc -->|"Async Experience Compiler"| SWM
-    LLM -->|"Streaming clauses"| TTS["Maya2-Native 8-bit MLX\n(12 langs) or Kokoro-82M"]
-    TTS -->|"24 kHz mastered PCM"| Mic
+    Mic["16 kHz Mic In\nAEC + WebRTC/ONNX VAD"] -->|"160 ms chunks"| LLM["4-bit Gemma 4 E4B + 67 MB LoRA (4.25 GB)\nLive L0..23 Prefill + Speculative Draft"]
+    LLM -.->|"Frozen KV (~14 MB, 0 MB weights)"| Probes["Zero-Weight Probes\nEoT / 5-Lane Overlap / Pre-Fetch"]
+    LLM -->|"<TOOL>"| SWM["Deterministic SWM (<0.1 ms)\nVerify, Server Confirm Gate, Aliases"]
+    SWM --> Tools["Async Background Tools\nFork / Hot-Swap / YAML REST"]
+    Probes --> Tools
+    Tools -->|"[TOOL_RESULT]"| LLM
+    LLM -->|"Spoken Clauses (OS Pipe / CUDA Stream)"| TTS["Parallel Maya2-Native TTS (3.62 GB)\n12 Indic + EN · 171.5 ms First Audio"]
+    TTS -->|"24 kHz PCM · 16 ms Fade"| Spk["Speaker Out\nZero-Click Barge-In"]
 ```
 
 ---
@@ -80,8 +88,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 ```
-- **Zero PyTorch needed** for default `v14` on Apple Silicon MLX!
-- Optional low-RAM English+Hindi Kokoro TTS: `pip install -e ".[kokoro]"`
+- **Zero PyTorch needed** on Apple Silicon MLX (pure `onnxruntime` Silero VAD).
+- Optional lower-RAM English+Hindi Kokoro TTS: `pip install -e ".[kokoro]"`.
 - Requires macOS Xcode Command Line Tools (`xcode-select --install`) for bare-speaker hardware AEC; otherwise falls back automatically to `sounddevice`.
 
 ### 2. Optional Health Check & Setup
@@ -89,40 +97,36 @@ pip install -e .
 voice-agent doctor     # Check Apple Silicon, Swift/VPIO, ONNX VAD, packages & keys
 voice-agent init       # Optional: creates .env (profile, TTS, GEMINI_API_KEY)
 ```
-> **No API keys required!** Everything runs 100% locally out of the box. Adding `GEMINI_API_KEY` in `.env` unlocks `gemini-3.5-flash-lite` async escalation and automatic Symbolic World Model rule compilation.
+> **No API keys required!** Everything runs 100% locally out of the box. Adding `GEMINI_API_KEY` in `.env` unlocks optional async cloud escalation (`gemini-3.5-flash-lite`) and Experience Compiler rule distillation.
 
 ### 3. Start Talking Hands-Free
 ```bash
-# Default general voice assistant (v14 Speculative Listening + v13 Semantic Overlap)
+# Default general voice assistant (v14.6 full-duplex)
 voice-agent
 
-# Browser Full-Duplex Web UI (Apple Silicon MLX or CUDA, Dual-Lane Overlap + Parallel Tool Forking)
+# Browser Full-Duplex Web UI + OpenAI Realtime server (MLX or CUDA)
 voice-agent serve --port 8080   # open http://localhost:8080
 
-# Freight / logistics dispatch demo (find_loads, book_load, shipment status)
+# Freight / logistics dispatch demo (find_loads, book_load with SWM confirmation gate)
 voice-agent --profile logistics
 
-# Lower-RAM mode (~3.9 GB instead of ~6.6 GB; requires `pip install -e ".[kokoro]"`)
-voice-agent --profile assistant --tts kokoro
+# Custom YAML REST API agent
+voice-agent --config configs/tools_custom_example.yaml
 ```
 
 ---
 
 ## Python SDK (`gemma4_voice`)
 
-Embed the engine programmatically in 5 lines of Python:
-
 ```python
 import numpy as np
 from gemma4_voice import VoiceAgent
 
 with VoiceAgent(profile="assistant", version="v14") as agent:
-    # Text turn
     reply = agent.ask_text("What is the capital of Japan?")
     print(reply.text, f"({reply.ttft_ms:.1f} ms)")
 
-    # Direct 16 kHz audio turn (zero STT, v14 Speculative Listening enabled)
-    pcm_16k = np.zeros(16000, dtype=np.float32)  # replace with live 16 kHz mono float32 audio
+    pcm_16k = np.zeros(16000, dtype=np.float32)  # 16 kHz mono float32 audio
     audio_reply = agent.ask_audio(pcm_16k)
     print(audio_reply.text, audio_reply.speculative)
 ```
@@ -130,88 +134,78 @@ with VoiceAgent(profile="assistant", version="v14") as agent:
 
 ---
 
-## Built-In Profiles & YAML Tool Config
+## Built-In Profiles & Declarative YAML Tools
 
-List available profiles anytime with `voice-agent profiles`:
+List profiles anytime with `voice-agent profiles`:
 
 | Profile | Command | Description |
 | :--- | :--- | :--- |
-| **`assistant`** *(default)* | `voice-agent --profile assistant` | General hands-free voice assistant (weather, web search, Wikidata world facts, live FX rates, notes, timers) |
-| **`logistics`** | `voice-agent --profile logistics` | Freight dispatch voice agent (`find_loads`, `book_load` with SWM confirmation gate, `estimate_route`, TMS webhook) |
+| **`assistant`** *(default)* | `voice-agent --profile assistant` | General voice assistant (weather, web search, Wikidata facts, FX rates, notes, timers) |
+| **`logistics`** | `voice-agent --profile logistics` | Freight dispatch (`find_loads`, `book_load` with deterministic confirmation gate, route estimates) |
 | **`retail`** | `voice-agent --profile retail` | In-store edge screen / catalog / inventory control (zero-TTS capable) |
-| **`custom`** | `voice-agent --config configs/tools_custom_example.yaml` | Copy-paste starter template for plugging in your own REST APIs |
-
-### Add Your Own REST API Tool in 15 Lines of YAML
+| **`custom`** | `voice-agent --config configs/tools_custom_example.yaml` | Copy-paste template for plugging in your own REST APIs |
 
 ```yaml
 profile: support_desk
 persona_hint: "You are a concise, friendly support voice assistant."
-
 enabled_builtin_packs: [time_and_math, escalation, world_model]
-fast_path_tools: [lookup_order, escalate]
-
 http_tools:
   - name: lookup_order
     description: Look up customer order status and ETA by order ID.
-    tags: [order, status, delivery, tracking, eta]
     url: "${API_BASE_URL}/v1/orders/{order_id}"
     method: GET
-    headers:
-      Authorization: "Bearer ${API_TOKEN}"
-    parameters:
-      type: object
-      properties:
-        order_id: { type: string, description: "Order ID (e.g. ORD-1042)" }
-      required: [order_id]
+    headers: { Authorization: "Bearer ${API_TOKEN}" }
+    parameters: { type: object, required: [order_id], properties: { order_id: { type: string } } }
 ```
-
-Run with: `voice-agent --config configs/my_agent.yaml`
 
 ---
 
-## Browser UI, Apple Silicon MLX Server & OpenAI Realtime WebSocket
+## Web Server, OpenAI Realtime (`/v1/realtime`), Hot-Reload & Cloud Run L4
 
 ```bash
-pip install -e ".[web]"   # adds fastapi + uvicorn + httpx (no PyTorch needed on Apple Silicon MLX!)
-
-# Optional: protect admin REST routes & WebSocket with Bearer / X-API-Key auth
-export VOICE_AGENT_API_KEY="your-secret-token"
-
-# Auto-detects Apple Silicon MLX (real Gemma 4 E4B + Maya2-Native TTS) or Linux CUDA!
+pip install -e ".[web]"   # fastapi + uvicorn + httpx (zero PyTorch on Apple Silicon MLX)
+export VOICE_AGENT_API_KEY="your-secret-token"  # optional Bearer / X-API-Key auth
 voice-agent serve --port 8080 --open
-
-# Or run lightweight mock mode for CI / zero-GPU testing
-voice-agent serve --port 8080 --mock
 ```
-*(Open `http://localhost:8080` — Chrome requires `localhost` or HTTPS for microphone access.)*
 
 Endpoints exposed by [`cloud/server.py`](cloud/server.py):
-- `GET /` + `WS /ws/voice` — Full-duplex browser UI (`AudioWorklet` mic capture, instant `<20 ms` barge-in, live profile hot-switching, telemetry bar, and Symbolic World Model rules panel)
-- `WS /v1/realtime` — **Drop-in OpenAI Realtime-compatible WebSocket** with clause-level streaming `response.text.delta` & chunk-level `response.audio.delta` (PCM16 24 kHz), multi-hop `<TOOL />` execution, instant `response.cancel`, and optional server-side ONNX Silero VAD (`turn_detection: {"type": "server_vad"}`)
-- `GET /healthz`, `GET /readyz` — Liveness & readiness probes (`v14.0.0`, reports `engine_backend`: `mlx` / `cuda` / `mock`)
-- `GET /v1/world-model`, `POST /v1/world-model/rules`, `POST /v1/world-model/rules/{id}/promote`, `DELETE /v1/world-model/rules/{id}`, `POST /v1/world-model/compile`
-- `GET /v1/escalations`, `POST /v1/escalations/{ticket_id}/resolve`
+- `GET /` + `WS /ws/voice` — Full-duplex browser UI (`AudioWorklet` mic capture, instant barge-in, profile hot-switching, telemetry bar, SWM rules panel)
+- `WS /v1/realtime` — **Drop-in OpenAI Realtime-compatible WebSocket** with streaming `response.text.delta` & `response.audio.delta` (PCM16 24 kHz), `<TOOL />` execution, `response.cancel`, and server-side ONNX Silero VAD
+- `POST /v1/reload-tools` — **Zero-downtime tool hot-reload** from YAML without restarting the server
+- `GET /v1/world-model`, `POST /v1/world-model/rules`, `DELETE /v1/world-model/rules/{id}`, `POST /v1/world-model/compile`
+- `GET /healthz`, `GET /readyz`, `GET /v1/escalations`
 
-See [`cloud/README_GCP.md`](cloud/README_GCP.md) for GCP Cloud Run L4 GPU deployment.
+For one-script scale-to-zero NVIDIA L4 deployment (`cloud/deploy_gcp_cloudrun.sh`), see [`cloud/README_GCP.md`](cloud/README_GCP.md).
 
 ---
 
-## Reproducible Benchmarks & Tests
+## Reproducing Paper Benchmarks & Tests
 
 ```bash
 # Unit & mock server/SDK/Realtime tests (zero GPU required)
 pip install -e ".[dev]"
 python -m pytest -q
 
-# Apple Silicon MLX benchmarks
-python benchmarks/bench_speculative_listening.py
-python benchmarks/bench_overlap_probe.py
+# Paper evaluation suite (Apple Silicon MLX, real spoken audio)
+python benchmarks/bench_paper_eval.py          # Multi-accent EoT, 5-lane overlap, Maya2 TTFA, 6-row ablation
+python benchmarks/bench_parallel_maya2.py      # Shared lock vs. separate Metal process concurrency (3.79x)
+python benchmarks/bench_public_benchmarks.py   # Official Full-Duplex-Bench (v1.0/v1.5) & VoiceBench (1,410 clips)
+python benchmarks/bench_fixes_and_vb_diag.py   # Adaptive ceiling, fast commit, early-stop & OpenBookQA diagnostic
 ```
 
-See [`GEMMA4_VERSIONS.md`](GEMMA4_VERSIONS.md) for the full `v1 → v14` architecture timeline.
+All canonical result JSONs live in [`benchmarks/results/`](benchmarks/results/). See [`GEMMA4_VERSIONS.md`](GEMMA4_VERSIONS.md) for the `v1 → v14.6` history.
 
 ---
 
-## License
+## Citation & License
 
-MIT — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). If you use this stack or benchmarks, please cite:
+
+```bibtex
+@misc{chandrasekaran2026gemma4duplex,
+  title  = {How to Build a Real-Time Full-Duplex Voice Agent: Systems Engineering for Sub-Second Speech, Smart Interruptions, and Safe Tool Calling with Gemma 4},
+  author = {Aswin Chandrasekaran},
+  year   = {2026},
+  url    = {https://github.com/aswincsekar/gemma4-duplex-voice}
+}
+```
