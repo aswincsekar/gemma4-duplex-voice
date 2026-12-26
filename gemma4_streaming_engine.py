@@ -1263,14 +1263,17 @@ class StreamingGemma4VoiceEngine:
     # ── v14.2 Zero-Weight Model-Driven Semantic Turn-Taking (COMPLETE vs WAIT) Probe ──
 
     _EOT_PROBE_PROMPT = (
-        "You are a strict turn-taking classifier for a live voice call. "
+        "You are a strict turn-taking classifier for a live multilingual voice call (English, Indian English, Hindi, Tamil). "
         "Listen carefully to the LAST words of the user's audio and decide if the user is STILL MID-SENTENCE or FINISHED. "
         "Reply with ONLY one single letter: W or C.\n"
         "W = WAIT / INCOMPLETE (sentence cut off or trailing off on a preposition like 'to/in/for/from/at/about', "
         "conjunction like 'and/but/so/because', filler like 'um/uh', or missing the main noun/object — e.g. "
-        "'I want to check the weather in, um', 'Can you find me a load from Dallas to', 'So basically I was thinking').\n"
+        "'I want to check the weather in, um', 'Can you find me a load from Dallas to', 'So basically I was thinking'; "
+        "Hindi trailing cues like 'मतलब / अरे / कि / क्योंकि / से / और / का' e.g. 'मुझे जानना है कि आज मौसम कैसा है, मतलब'; "
+        "Tamil trailing cues like 'அதாவது / என்னன்னா / உம் / ஏன்னா / இடையில / யாருன்னு / எவ்வளவுன்னு' e.g. 'ஒரு நிமிஷம், எனக்கு தெரிஞ்சுக்கணும் என்னன்னா').\n"
         "C = COMPLETE (full, grammatically complete question, command, or greeting ready for an immediate answer — e.g. "
-        "'What is the weather in Tokyo right now?', 'Find flatbed loads from Dallas to Atlanta.', 'Hello, how are you?').\n"
+        "'What is the weather in Tokyo right now?', 'Find flatbed loads from Dallas to Atlanta.', 'Hello, how are you?', "
+        "'दिल्ली में अभी मौसम कैसा है?', 'சென்னையில் இப்போ வெதர் எப்படி இருக்கு?').\n"
         "When in doubt or if the ending sounds unfinished, ALWAYS output W."
     )
 
@@ -1558,7 +1561,7 @@ class StreamingGemma4VoiceEngine:
         Runs on a detached scratch KV cache (`0 MB` extra weights, never mutates live conversation KV)
         so the assistant can keep finishing its current utterance while forking background tools in parallel!
         """
-        from agents.duplex_overlap import parse_overlap_fork_output
+        from agents.duplex_overlap import OverlapForkDecision, parse_overlap_fork_output
 
         t0 = time.monotonic()
         if self._overlap_fork_probe_snap is None or self._overlap_fork_probe_cache is None:
@@ -1667,7 +1670,20 @@ class StreamingGemma4VoiceEngine:
                 else:
                     native_call_ids.append(tok_id)
             elif not in_thought:
-                visible_pieces.append(self.tokenizer.decode([tok_id], skip_special_tokens=True))
+                piece = self.tokenizer.decode([tok_id], skip_special_tokens=True)
+                visible_pieces.append(piece)
+                # Fast early-stop (Fix 3): when no background tools are active and the first
+                # INTENT line already commits to INTERRUPT, stop decoding immediately (~5-6 tok)
+                # for 3-4x faster barge-in reaction; for BACKCHANNEL/NOISE stop after HEARD line.
+                if "\n" in piece:
+                    so_far = "".join(visible_pieces)
+                    lines_so_far = [ln.strip() for ln in so_far.splitlines() if ln.strip()]
+                    if lines_so_far:
+                        l0 = lines_so_far[0].upper()
+                        if not active_tools_hint.strip() and l0 in ("INTENT: INTERRUPT", "INTENT: HARD_INTERRUPT"):
+                            break
+                        if len(lines_so_far) >= 2 and l0 in ("INTENT: BACKCHANNEL", "INTENT: NOISE"):
+                            break
             if step_idx + 1 >= int(max_tokens):
                 break
             cur_logits, _ = self._run_full_and_logits(
@@ -1678,6 +1694,16 @@ class StreamingGemma4VoiceEngine:
 
         raw_out = "".join(visible_pieces).strip()
         dec = parse_overlap_fork_output(raw_out, available_tools=available_tools)
+        # Duration-aware NOISE guard (Fix 3): sustained audible speech (>= 1.25s) is never
+        # transient background noise — escalate to HARD_INTERRUPT so real sentences aren't dropped.
+        if dec.intent == "NOISE" and duration_s >= 1.25 and rms_db > -34.0:
+            dec = OverlapForkDecision(
+                intent="INTERRUPT",
+                action="HARD_INTERRUPT",
+                heard_text=dec.heard_text,
+                tool_calls=[],
+                raw_output=dec.raw_output,
+            )
         return {
             "intent": dec.intent,
             "action": dec.action,

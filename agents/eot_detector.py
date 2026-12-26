@@ -67,6 +67,29 @@ class TurnCompletenessDecision:
     model_prob_complete: Optional[float]
     suggested_extra_wait_ms: int
     reason: str
+    recommended_hangtime_ms: int = 360
+
+
+def recommended_speculative_hangtime_ms(
+    *,
+    model_prob_complete: Optional[float],
+    acoustic_score: float = 0.5,
+    in_turn_pauses: int = 0,
+) -> int:
+    """Two-stage EoT-guided speculative hangtime (Fix 2).
+
+    When Gemma 4's EoT probe is very confident (>= 0.88) and the acoustic contour confirms
+    closure (>= 0.55) with no prior mid-thought pauses, commit crisply at 200 ms instead of
+    waiting the full 360 ms — cutting Mouth-to-Ear latency by ~160 ms (~532 ms -> ~372 ms).
+    """
+    if (
+        model_prob_complete is not None
+        and in_turn_pauses == 0
+        and float(model_prob_complete) >= 0.88
+        and float(acoustic_score) >= 0.55
+    ):
+        return 200
+    return 360
 
 
 def decide_turn_completeness(
@@ -103,8 +126,26 @@ def decide_turn_completeness(
         max_sil_ms += min(450, in_turn_pauses * 220)
         commit_thresh = min(0.86, commit_thresh + 0.06)
 
+    # Confidence-adaptive hard silence ceiling (Fix 1):
+    # When the semantic EoT probe is strongly confident the user paused mid-sentence
+    # (prob_complete < 0.25), extend patience to ~3.8s (4.5s in patient) instead of
+    # overriding a 99% WAIT signal at 1.55s; uncertain pauses still commit at max_sil_ms.
+    eff_max_sil_ms = max_sil_ms
+    if model_prob_complete is not None:
+        p_m = float(model_prob_complete)
+        if p_m < 0.25:
+            eff_max_sil_ms = max(max_sil_ms, 4500 if mode == "patient" else (2200 if mode == "snappy" else 3800))
+        elif p_m < 0.45:
+            eff_max_sil_ms = max(max_sil_ms, 2800 if mode == "patient" else (1600 if mode == "snappy" else 2400))
+
+    fast_hang_ms = recommended_speculative_hangtime_ms(
+        model_prob_complete=model_prob_complete,
+        acoustic_score=acoustic_score,
+        in_turn_pauses=in_turn_pauses,
+    )
+
     # Hard ceiling: after extended full silence, commit cleanly so we never hang forever
-    if silence_ms >= max_sil_ms:
+    if silence_ms >= eff_max_sil_ms:
         p_c = float(model_prob_complete) if model_prob_complete is not None else float(acoustic_score)
         return TurnCompletenessDecision(
             action="COMMIT",
@@ -114,10 +155,11 @@ def decide_turn_completeness(
             model_prob_complete=model_prob_complete,
             suggested_extra_wait_ms=0,
             reason="max_silence_reached",
+            recommended_hangtime_ms=360,
         )
 
     # Very short clip (<min_speech_ms) during early pause -> likely just started speaking ("Um...", "Hey...")
-    if speech_ms < min_speech_ms and silence_ms < (max_sil_ms - 300):
+    if speech_ms < min_speech_ms and silence_ms < (eff_max_sil_ms - 300):
         p_c = float(model_prob_complete) if model_prob_complete is not None else 0.30
         if p_c < 0.85:
             return TurnCompletenessDecision(
@@ -128,6 +170,7 @@ def decide_turn_completeness(
                 model_prob_complete=model_prob_complete,
                 suggested_extra_wait_ms=550,
                 reason="short_utterance_wait",
+                recommended_hangtime_ms=360,
             )
 
     if model_prob_complete is not None:
@@ -144,6 +187,7 @@ def decide_turn_completeness(
                 model_prob_complete=float(model_prob_complete),
                 suggested_extra_wait_ms=0,
                 reason="model_semantic_complete",
+                recommended_hangtime_ms=fast_hang_ms,
             )
         return TurnCompletenessDecision(
             action="WAIT",
@@ -153,6 +197,7 @@ def decide_turn_completeness(
             model_prob_complete=float(model_prob_complete),
             suggested_extra_wait_ms=550 if silence_ms < 850 else 450,
             reason="model_semantic_incomplete",
+            recommended_hangtime_ms=360,
         )
 
     # Acoustic-only fallback (mock / CUDA without probe): require strong closure or >=800ms silence

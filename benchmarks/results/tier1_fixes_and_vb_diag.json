@@ -1,0 +1,139 @@
+{
+  "stage1_eot_after_fix4": {
+    "overall": {
+      "n": 80,
+      "accuracy_pct": 87.5,
+      "tor_pct": 15.0,
+      "precision_pct": 85.71,
+      "recall_pct": 90.0,
+      "f1_pct": 87.8,
+      "latency_ms": {
+        "n": 80,
+        "mean": 106.0,
+        "p50": 106.0,
+        "p95": 117.0,
+        "p99": 117.9
+      }
+    },
+    "by_lang": {
+      "en": {
+        "n": 20,
+        "accuracy_pct": 100.0,
+        "tor_pct": 0.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0,
+        "f1_pct": 100.0,
+        "latency_ms": {
+          "n": 20,
+          "mean": 103.3,
+          "p50": 103.9,
+          "p95": 110.2,
+          "p99": 114.5
+        }
+      },
+      "en_in": {
+        "n": 20,
+        "accuracy_pct": 100.0,
+        "tor_pct": 0.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0,
+        "f1_pct": 100.0,
+        "latency_ms": {
+          "n": 20,
+          "mean": 108.5,
+          "p50": 107.9,
+          "p95": 116.4,
+          "p99": 117.6
+        }
+      },
+      "hi": {
+        "n": 20,
+        "accuracy_pct": 95.0,
+        "tor_pct": 10.0,
+        "precision_pct": 90.91,
+        "recall_pct": 100.0,
+        "f1_pct": 95.24,
+        "latency_ms": {
+          "n": 20,
+          "mean": 105.0,
+          "p50": 103.7,
+          "p95": 117.0,
+          "p99": 117.3
+        }
+      },
+      "ta": {
+        "n": 20,
+        "accuracy_pct": 55.0,
+        "tor_pct": 50.0,
+        "precision_pct": 54.55,
+        "recall_pct": 60.0,
+        "f1_pct": 57.14,
+        "latency_ms": {
+          "n": 20,
+          "mean": 107.2,
+          "p50": 106.3,
+          "p95": 117.9,
+          "p99": 118.0
+        }
+      }
+    },
+    "fix2_fast_commit_rate_pct": 52.5,
+    "fix2_median_hangtime_ms": 200.0,
+    "fix2_est_m2e_ms": 371.5
+  },
+  "fdb_v1_pause_after": {
+    "n": 137,
+    "tor_balanced_pct": 8.03,
+    "tor_balanced_max_sil_pct": 3.65,
+    "tor_patient_pct": 8.03,
+    "tor_semantic_560ms_pct": 8.03,
+    "baseline_fixed_550ms_tor_pct": 86.86,
+    "probe_latency_p50_ms": 120.1
+  },
+  "fdb_v15_backchannel_after": {
+    "n": 98,
+    "pass_count": 98,
+    "pass_rate_pct": 100.0,
+    "latency_p50_ms": 383.7
+  },
+  "fdb_v15_interruption_after": {
+    "n": 200,
+    "pass_count": 200,
+    "pass_rate_pct": 100.0,
+    "latency_p50_ms": 306.3
+  },
+  "vb_diag": {
+    "v10_lora_direct": {
+      "label": "v10_LoRA_direct",
+      "n": 100,
+      "correct": 68,
+      "accuracy_pct": 68.0,
+      "unparsed": 0,
+      "elapsed_s": 37.3
+    },
+    "v10_lora_reasoning": {
+      "label": "v10_LoRA_1sent",
+      "n": 100,
+      "correct": 76,
+      "accuracy_pct": 76.0,
+      "unparsed": 2,
+      "elapsed_s": 71.6
+    },
+    "base_e4b_direct": {
+      "label": "Base_E4B_direct",
+      "n": 100,
+      "correct": 70,
+      "accuracy_pct": 70.0,
+      "unparsed": 0,
+      "elapsed_s": 24.3
+    },
+    "base_e4b_reasoning": {
+      "label": "Base_E4B_1sent",
+      "n": 100,
+      "correct": 75,
+      "accuracy_pct": 75.0,
+      "unparsed": 6,
+      "elapsed_s": 52.6
+    }
+  }
+}

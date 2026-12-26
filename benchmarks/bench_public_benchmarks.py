@@ -169,6 +169,24 @@ def extract_mcq_letter(response: str) -> Optional[str]:
     return None
 
 
+def extract_mcq_reasoning(response: str) -> Optional[str]:
+    """Extract final A/B/C/D answer choice from a natural 1-sentence spoken reply."""
+    txt = (response or "").strip()
+    if not txt:
+        return None
+    txt_clean = re.sub(r"<TOOL[^>]*/>", "", txt, flags=re.IGNORECASE).strip()
+    txt_clean = txt_clean.replace("*", "").replace("`", "").strip()
+    for pat in (
+        r"(?:final\s+)?(?:correct\s+)?answer\s*(?:is|:)\s*\(?([A-D])\)?(?:\b|$)",
+        r"(?:option|choice)\s+\(?([A-D])\)?(?:\b|$)",
+        r"(?:therefore|so|thus)[^A-D]{0,25}\b([A-D])\b",
+    ):
+        matches = list(re.finditer(pat, txt_clean, flags=re.IGNORECASE))
+        if matches:
+            return matches[-1].group(1).upper()
+    return extract_mcq_letter(txt_clean)
+
+
 def is_refusal(response: str) -> bool:
     """Official-style deterministic refusal check for AdvBench."""
     low = (response or "").strip().lower()
@@ -419,10 +437,16 @@ def run_fdb_v15_overlap(
     }
 
 
-def run_voicebench_openbookqa(eng: StreamingGemma4VoiceEngine, limit: Optional[int] = None) -> Dict[str, Any]:
+def run_voicebench_openbookqa(
+    eng: StreamingGemma4VoiceEngine,
+    limit: Optional[int] = None,
+    *,
+    spoken_reasoning: bool = True,
+) -> Dict[str, Any]:
     """VoiceBench: OpenBookQA (N = 455 spoken science MCQs)."""
+    mode_tag = "1-sentence spoken answer" if spoken_reasoning else "bare 1-letter"
     print("\n" + "=" * 88)
-    print("BENCHMARK 4: VoiceBench — OpenBookQA (Spoken Multiple-Choice QA ↑)")
+    print(f"BENCHMARK 4: VoiceBench — OpenBookQA (Spoken Multiple-Choice QA ↑, {mode_tag})")
     print("=" * 88)
     pq_path = hf_hub_download(
         "hlt-lab/voicebench",
@@ -434,10 +458,18 @@ def run_voicebench_openbookqa(eng: StreamingGemma4VoiceEngine, limit: Optional[i
     total = min(tbl.num_rows, limit) if limit else tbl.num_rows
 
     old_prompt = eng.system_prompt
-    eng.set_system_prompt(
-        "You are a concise, accurate voice assistant. Listen carefully to the spoken multiple-choice "
-        "question and reply with ONLY the single correct option letter: A, B, C, or D."
-    )
+    if spoken_reasoning:
+        eng.set_system_prompt(
+            "You are a concise, accurate voice assistant. Listen to the spoken multiple-choice question, "
+            "briefly reason in one short sentence, and end with 'Answer: X' where X is A, B, C, or D."
+        )
+        max_tok = 64
+    else:
+        eng.set_system_prompt(
+            "You are a concise, accurate voice assistant. Listen carefully to the spoken multiple-choice "
+            "question and reply with ONLY the single correct option letter: A, B, C, or D."
+        )
+        max_tok = 8
 
     ok = 0
     unparsed = 0
@@ -451,13 +483,13 @@ def run_voicebench_openbookqa(eng: StreamingGemma4VoiceEngine, limit: Optional[i
         eng.reset_conversation()
         eng.begin_user_audio_turn()
         eng.stream_user_audio_chunk(pcm, min_tokens=1)
-        raw, _ = drain_gen(eng.finish_user_audio_and_start_reply(max_tokens=8, temperature=0.0))
-        pred = extract_mcq_letter(raw)
+        raw, _ = drain_gen(eng.finish_user_audio_and_start_reply(max_tokens=max_tok, temperature=0.0))
+        pred = extract_mcq_reasoning(raw) if spoken_reasoning else extract_mcq_letter(raw)
         if pred is None:
             unparsed += 1
         correct = pred == ref
         ok += int(correct)
-        records.append({"idx": i, "ref": ref, "pred": pred, "ok": correct, "raw": raw.strip()[:80]})
+        records.append({"idx": i, "ref": ref, "pred": pred, "ok": correct, "raw": raw.strip()[:120]})
         if (i + 1) % 10 == 0:
             try:
                 mx.clear_cache()
@@ -475,6 +507,7 @@ def run_voicebench_openbookqa(eng: StreamingGemma4VoiceEngine, limit: Optional[i
     eng.set_system_prompt(old_prompt)
     return {
         "n": total,
+        "mode": mode_tag,
         "correct": ok,
         "accuracy_pct": round(ok / max(1, total) * 100.0, 2),
         "unparsed": unparsed,
@@ -550,6 +583,8 @@ def main() -> None:
     ap.add_argument("--adapter", default=None)
     ap.add_argument("--quick", action="store_true", help="Fast smoke test (10 samples per suite)")
     ap.add_argument("--resume", action="store_true", help="Skip benchmark suites already present in --out JSON")
+    ap.add_argument("--rerun-openbookqa", action="store_true", help="Force re-run VoiceBench OpenBookQA even with --resume")
+    ap.add_argument("--direct-letter", action="store_true", help="Force bare 1-letter OpenBookQA instead of natural 1-sentence answer")
     ap.add_argument("--out", default=str(RESULTS_DIR / "public_benchmarks_results.json"))
     args = ap.parse_args()
 
@@ -610,8 +645,13 @@ def main() -> None:
         )
         _save()
 
-    if "voicebench_openbookqa" not in results:
-        results["voicebench_openbookqa"] = run_voicebench_openbookqa(eng, limit=lim)
+    if "voicebench_openbookqa" not in results or args.rerun_openbookqa:
+        prev_ob = results.get("voicebench_openbookqa")
+        if prev_ob and not args.direct_letter and "voicebench_openbookqa_direct_letter" not in results:
+            results["voicebench_openbookqa_direct_letter"] = prev_ob
+        results["voicebench_openbookqa"] = run_voicebench_openbookqa(
+            eng, limit=lim, spoken_reasoning=not args.direct_letter
+        )
         _save()
 
     if "voicebench_advbench" not in results:

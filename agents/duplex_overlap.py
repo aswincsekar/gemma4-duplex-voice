@@ -729,7 +729,12 @@ def parse_overlap_fork_output(
         intent = "INTERRUPT"
         tool_calls = []
     # 4. Pure noise / inaudible -> keep talking without interrupting
-    elif intent == "NOISE" or (not heard and not tool_calls) or heard.lower() in ("[inaudible]", "inaudible", "none"):
+    # Preserve explicit INTERRUPT / BACKCHANNEL / CANCEL_TOOL if early-stopped before HEARD
+    elif (
+        intent == "NOISE"
+        or (not heard and not tool_calls and intent not in ("INTERRUPT", "BACKCHANNEL", "CANCEL_TOOL"))
+        or heard.lower() in ("[inaudible]", "inaudible", "none")
+    ):
         intent = "NOISE"
         tool_calls = []
     # 5. If model emitted a valid tool call on an additive phrase (e.g. "and also New Delhi"), ensure ADDITIVE
