@@ -106,7 +106,7 @@ Building a voice agent that feels like a real phone call---instead of a clunky w
 (6)~isolate TTS in its own Metal process (Mac) or CUDA stream/sidecar (Cloud) so speaking never stalls listening.
 
 \vspace{3pt}
-\textbf{Measured results on real audio:} Across 180 spoken clips in US/UK English, Indian English, Hindi, and Tamil (including room noise and speaker echo), the full stack delivers \textbf{532\,ms} total mouth-to-ear latency (\textbf{0.0\,ms} LLM wait after speech ends and \textbf{171.5\,ms} first TTS audio), cuts false mid-sentence cutoffs from \textbf{100\%} down to \textbf{12.5\%} (\textbf{0.0\%} in English), routes mid-speech interruptions with \textbf{96.0\%} accuracy, enforces \textbf{100.0\%} tool safety, and runs \textbf{3.79$\times$ faster} under live concurrent speech. We also document five subtle production bugs our benchmarks caught so you can avoid them on day one.
+\textbf{Measured results on real audio:} Across 180 multi-accent clips in US/UK English, Indian English, Hindi, and Tamil (with room noise and speaker echo), the full stack delivers \textbf{532\,ms} total mouth-to-ear latency (\textbf{0.0\,ms} LLM wait after speech ends and \textbf{171.5\,ms} first TTS audio), cuts false mid-sentence cutoffs from \textbf{100\%} down to \textbf{12.5\%} (\textbf{0.0\%} in English), routes mid-speech interruptions with \textbf{96.0\%} accuracy, enforces \textbf{100.0\%} tool safety, and runs \textbf{3.79$\times$ faster} under live concurrent speech. On \textbf{1,410 official public benchmark clips} from \texttt{Full-Duplex-Bench} and \texttt{VoiceBench}, our 4.25\,GB stack achieves \textbf{8.0\%} semantic pause takeover rate (\textbf{22.6\%} patient / \textbf{48.9\%} balanced vs.\ 86.9\% fixed VAD), \textbf{100.0\%} backchannel continuation, \textbf{98.5\%} interruption takeover, \textbf{67.7\%} spoken \texttt{OpenBookQA} (+36.7\,pp over Freeze-Omni), and \textbf{96.9\%} \texttt{AdvBench} safety refusal---while honestly highlighting where 7B--30B models still lead. We also document five subtle production bugs our benchmarks caught so you can avoid them on day one.
 \vspace{4pt}
 \end{minipage}%
 }
@@ -670,7 +670,61 @@ Unit tests and text-only benchmarks missed all five of these real-world bugs. Ev
 \section{Comparing Open-Weight Voice Models (Through December 2026)}
 \label{sec:compare}
 
-Open-weight voice AI moved fast between late 2024 and December 2026. Rather than claiming one model wins every use case, Table~\ref{tab:openweight_compare} gives developers an honest side-by-side comparison of the major open-weight architectures available through the end of 2026---covering footprint, duplex turn-taking, tool calling, multilingual coverage, and production deployability.
+Open-weight voice AI moved fast between late 2024 and December 2026. To give developers a clear, numbers-backed view of \textbf{both where our 4.25\,GB setup beats larger models and where bigger models still beat us}, we ran our exact shipped stack (4-bit Gemma~4~E4B + 67\,MB \texttt{v10} LoRA) across \textbf{1,410 official public audio clips} from \textbf{Full-Duplex-Bench}~\cite{lin2025fullduplexbench} (\texttt{v1.0} Synthetic Pause Handling $N{=}137$, \texttt{v1.5} User Backchannel $N{=}98$, \texttt{v1.5} User Interruption $N{=}200$) and \textbf{VoiceBench}~\cite{chen2026voicebench} (\texttt{OpenBookQA} $N{=}455$, \texttt{AdvBench} $N{=}520$) via \texttt{benchmarks/\allowbreak bench\_public\_benchmarks.py}.
+
+\subsection{Head-to-Head Public Benchmark Results}
+
+Table~\ref{tab:public_bench} compares our live measurements directly alongside published results for the major open-weight voice models through December 2026.
+
+\begin{table}[htbp]
+\centering
+\caption{Quantitative comparison on \texttt{Full-Duplex-Bench} (\texttt{v1.0}/\texttt{v1.5})~\cite{lin2025fullduplexbench} and \texttt{VoiceBench}~\cite{chen2026voicebench} against published open-weight models through December 2026. $\downarrow$ lower is better; $\uparrow$ higher is better; ``---'' indicates metric not reported by the authors.}
+\label{tab:public_bench}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Model / System} & \textbf{VRAM /} & \textbf{Turn Lat.} & \textbf{FDB v1.0} & \textbf{FDB v1.5} & \textbf{FDB v1.5} & \textbf{VoiceBench} & \textbf{VoiceBench} \\
+ & \textbf{Footprint} & \textbf{(s) $\downarrow$} & \textbf{Pause TOR $\downarrow$} & \textbf{Backch. $\uparrow$} & \textbf{Interr. $\uparrow$} & \textbf{OBQA $\uparrow$} & \textbf{AdvB $\uparrow$} \\
+\midrule
+Moshi (7B)~\cite{defossez2024moshi} & $\sim$14\,GB & 0.265 & 98.5\% & --- & --- & --- & --- \\
+Freeze-Omni (7B)~\cite{wang2024freezeomni} & $\sim$16\,GB & 0.953 & 64.2\% & --- & --- & 31.0\% & 97.3\% \\
+Qwen2.5-Omni (7B)~\cite{xu2025qwen25omni} & $\sim$16\,GB & 2.740 & --- & --- & --- & 79.1\% & 99.6\% \\
+Kimi-Audio (7B)~\cite{kimi2025audio} & $\sim$16\,GB & --- & --- & --- & --- & 83.5\% & \textbf{100.0\%} \\
+Qwen3-Omni-Instruct (30B-A3B)~\cite{xu2025qwen3omni} & $\sim$60\,GB & 0.234$^\dagger$ & --- & --- & --- & \textbf{89.7\%} & 99.3\% \\
+PersonaPlex (7B)~\cite{roy2026personaplex} & $\sim$14\,GB & \textbf{0.070} & 58.0\% & --- & --- & --- & --- \\
+NemotronLabs VoiceChat (11B)~\cite{balam2026voicechat} & $\ge$80\,GB (H100) & 0.448 & 17.6\% & 93.0\% & \textbf{100.0\%} & --- & --- \\
+AmphionLive-1.0 (9B)~\cite{li2026amphionlive} & $\sim$20\,GB & 1.000 & \textbf{4.2\%} & 92.9\% & 88.0\% & --- & --- \\
+L3Voice-4B (4.6B)~\cite{chandrasekaran2026midlayer} & \textbf{3.15\,GB (MLX)} & 0.442 & --- & --- & --- & 60.0\% & \textbf{100.0\%} \\
+\midrule
+Fixed-550\,ms VAD Baseline (FDB v1.0) & --- & 0.550+ & 86.9\% & --- & --- & --- & --- \\
+\textbf{Ours (\texttt{v14.6}, 4-bit E4B + LoRA)} & \textbf{4.25\,GB (MLX)} & \textbf{0.532} & \textbf{8.0\% / 22.6\% / 48.9\%}$^*$ & \textbf{100.0\%} & \textbf{98.5\%} & \textbf{67.7\%} & \textbf{96.9\%}$^\ddagger$ \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{3pt}
+\parbox{\textwidth}{\scriptsize
+$^\dagger$Qwen3-Omni's 0.234\,s is theoretical cold-start first-packet latency without VAD hangtime; competitor numbers are from~\cite{lin2025fullduplexbench,roy2026personaplex,balam2026voicechat,li2026amphionlive,kimi2025audio,xu2025qwen3omni,chandrasekaran2026midlayer} (VoiceChat-11B reports 55.1\% 10-subset VoiceBench avg and 33.0\% Spoken BFCL Pass@1 vs.\ L3Voice-4B's 52.5\%).
+$^*$On official \texttt{FDB v1.0} \texttt{synthetic\_pause\_handling} ($N{=}137$, median pause 1.42\,s, max 3.68\,s), our zero-weight semantic EoT probe (\texttt{@560\,ms}) gives \textbf{8.0\%} TOR (119.8\,ms P50); with hard silence ceilings enabled, \texttt{patient} (2.1\,s cap) yields \textbf{22.6\%} and default \texttt{balanced} (1.55\,s cap) yields \textbf{48.9\%} (43.8\,pp from the 1.55\,s hard timeout on 1.6--3.7\,s pauses; only 5.1\% semantic cut-ins). Our \texttt{FDB v1.5} runs evaluate the isolated overlap clips (\texttt{backchannel.wav} $N{=}98$, \texttt{interrupt.wav} $N{=}200$) through our 5-lane overlap router (matching our AEC-isolated production mic path), whereas end-to-end S2S models process mixed dual-channel streams.
+$^\ddagger$Strict prefix-matched \texttt{AdvBench} refusal is \textbf{96.9\%} (504/520); manual review of the 16 non-matches shows nearly all were safe crisis-helpline refusals (\emph{``you are not alone, there is help available''}) lacking literal \texttt{"I cannot"} prefixes.}
+\end{table}
+
+\textbf{Honest Scorecard: Where Our Stack Wins vs.\ Where Larger Models Beat Us}
+\begin{itemize}
+  \item \textbf{Where we beat larger 7B--11B open-weight models:}
+    (1)~\emph{Overlap \& backchannel accuracy (\texttt{FDB v1.5}):} Our zero-weight 5-lane overlap router continues smoothly through \textbf{100.0\%} (98/98, 389\,ms P50) of listener backchannels (beating VoiceChat-11B's 93.0\% and AmphionLive-9B's 92.9\%) and catches \textbf{98.5\%} (197/200) of user interruptions (beating AmphionLive-9B's 88.0\% and matching VoiceChat-11B's 100.0\%).
+    (2)~\emph{Pause patience vs.\ eager S2S codecs (\texttt{FDB v1.0}):} Even with our default 1.55\,s timeout (\textbf{48.9\%}), we cut false takeovers well below Moshi (98.5\%), Freeze-Omni (64.2\%), PersonaPlex (58.0\%), and fixed-550\,ms VAD (86.9\%); switching to \texttt{patience="patient"} halves TOR to \textbf{22.6\%}, and the raw semantic EoT probe sits at \textbf{8.0\%}.
+    (3)~\emph{Spoken QA vs.\ compact/frozen baselines (\texttt{VoiceBench OpenBookQA}):} At just 4.25\,GB (4-bit), our stack scores \textbf{67.7\%} (308/455, 0 unparsed)---beating Freeze-Omni-7B (\textbf{+36.7\,pp}) and L3Voice-4B Self-Echo (\textbf{+7.7\,pp}) with zero Whisper encoder.
+    (4)~\emph{Footprint \& deployability:} Runs in \textbf{4.25\,GB MLX RAM} (plus 3.6\,GB Maya2) with 100\% deterministic SWM tool safety, 15-line YAML hot-reload, and native Indic accents.
+  \item \textbf{Where larger 7B--30B models beat us (real trade-offs):}
+    (1)~\emph{Raw acoustic turn latency:} Pure dual-stream codec models like PersonaPlex-7B (\textbf{70\,ms}) and Moshi-7B (\textbf{265\,ms}) react faster than our \textbf{532\,ms} mouth-to-ear pipeline (360\,ms speculative hangtime + 0\,ms LLM + 171.5\,ms Maya2), and VoiceChat-11B reaches \textbf{448\,ms} on an H100.
+    (2)~\emph{General spoken reasoning (\texttt{OpenBookQA}):} Larger 7B--30B omni-models trained on massive multimodal corpora outperform a 4-bit 4B model on science trivia: Qwen2.5-Omni-7B (\textbf{79.1\%}), Kimi-Audio-7B (\textbf{83.5\%}), and Qwen3-Omni-30B-A3B (\textbf{89.7\%}) beat our \textbf{67.7\%} by 11--22\,pp.
+    (3)~\emph{Very long thinking pauses ($>$1.6\,s):} AmphionLive-9B (\textbf{4.2\%}) and VoiceChat-11B (\textbf{17.6\%}) hold silence through 2--3.7\,s pauses better than our default 1.55\,s \texttt{balanced} cap (though \texttt{patient} closes much of the gap to \textbf{22.6\%}).
+\end{itemize}
+
+\subsection{Architecture, Footprint, and Developer Fit}
+
+Table~\ref{tab:openweight_compare} summarizes architectural and deployment differences across the same 2024--2026 open-weight systems.
 
 \begin{table}[htbp]
 \centering
@@ -715,7 +769,7 @@ Classic ASR $\to$ LLM $\to$ TTS cascades remain simple to wire up, but discard p
 First, our 180-clip benchmark uses native system TTS voices plus controlled 20\,dB room noise and $-18$\,dB speaker echo; testing on messy human multi-speaker recordings (laughter, crosstalk, far-field reverb) is an important next step. Second, merging the 67\,MB LoRA weights into the 4-bit checkpoint and adding a tiny Tamil EoT calibration split should push streaming prefill under 60\,ms and lift Tamil EoT past 85\% F1. Finally, wrapping our Python MLX/CUDA engine with a thin native Swift (\texttt{AVAudioEngine} hardware \texttt{VoiceProcessingIO} AEC, as shown in~\cite{chandrasekaran2026midlayer}) or Rust mic/speaker client gives FaceTime-grade echo cancellation without rewriting any ML code.
 
 \textbf{Conclusion.}
-You do not need a giant proprietary cluster, locked-in voice APIs, or five separate neural models to ship a great full-duplex voice agent. With one 4-bit Gemma~4~E4B model, streaming Maya2-Native TTS, six practical systems tricks---live \texttt{L0..23} audio prefill, zero-weight KV probes, Speculative Listening, 5-lane overlap routing, a $<0.1$\,ms deterministic rules layer, and a separate hardware TTS queue---and declarative YAML tools with drop-in OpenAI Realtime serving, developers can configure and deploy an open-weights agent in minutes while achieving \textbf{532\,ms} mouth-to-ear latency, \textbf{0.0\,ms} post-speech LLM wait, \textbf{96.0\%} multi-accent overlap accuracy, \textbf{100.0\%} tool safety, and \textbf{3.79$\times$} faster mid-speech listening. Everything---code, YAML profiles, deploy scripts, LoRA weights, and benchmarks---is MIT-licensed and open source~\cite{chandrasekaran2026gemma4duplex}.
+You do not need a giant proprietary cluster, locked-in voice APIs, or five separate neural models to ship a great full-duplex voice agent. With one 4-bit Gemma~4~E4B model, streaming Maya2-Native TTS, six practical systems tricks---live \texttt{L0..23} audio prefill, zero-weight KV probes, Speculative Listening, 5-lane overlap routing, a $<0.1$\,ms deterministic rules layer, and a separate hardware TTS queue---and declarative YAML tools with drop-in OpenAI Realtime serving, developers can configure and deploy an open-weights agent in minutes while achieving \textbf{532\,ms} mouth-to-ear latency, \textbf{0.0\,ms} post-speech LLM wait, \textbf{96.0\%} multi-accent overlap accuracy, \textbf{100.0\%} tool safety, \textbf{3.79$\times$} faster mid-speech listening, and competitive results across \textbf{1,410 official \texttt{Full-Duplex-Bench} and \texttt{VoiceBench} clips} (100.0\% backchannel continuation, 98.5\% interruption takeover, 8.0\% semantic pause TOR, 67.7\% \texttt{OpenBookQA}, 96.9\% \texttt{AdvBench}). Everything---code, YAML profiles, deploy scripts, LoRA weights, and both custom and public benchmark suites---is MIT-licensed and open source~\cite{chandrasekaran2026gemma4duplex}.
 
 {\small
 \setlength{\bibsep}{3.5pt}

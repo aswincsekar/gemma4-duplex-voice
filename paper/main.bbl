@@ -1,4 +1,4 @@
-\begin{thebibliography}{20}
+\begin{thebibliography}{22}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
@@ -16,6 +16,22 @@
 \newblock {Maya2-Native}: Causal {Mimi}-streaming multilingual {Indic}
   text-to-speech.
 \newblock \url{https://huggingface.co/maya-research/maya2-native}, 2026.
+
+\bibitem[Lin et~al.(2025)Lin, Lian, Li, Wang, Anumanchipalli, Liu, and
+  Lee]{lin2025fullduplexbench}
+Guan-Ting Lin, Jiachen Lian, Tingle Li, Qirui Wang, Gopala Anumanchipalli,
+  Alexander~H. Liu, and Hung-yi Lee.
+\newblock {Full-Duplex-Bench}: A benchmark to evaluate full-duplex spoken
+  dialogue models on turn-taking capabilities.
+\newblock \emph{arXiv preprint arXiv:2503.04721}, 2025.
+
+\bibitem[Chen et~al.(2026)Chen, Yue, Zhang, Gao, Tan, and
+  Li]{chen2026voicebench}
+Yiming Chen, Xianghu Yue, Chen Zhang, Xiaoxue Gao, Robby~T. Tan, and Haizhou
+  Li.
+\newblock {VoiceBench}: Benchmarking {LLM}-based voice assistants.
+\newblock \emph{Transactions of the Association for Computational Linguistics
+  (TACL)}, 14:\penalty0 378--398, 2026.
 
 \bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
   Zeghidour, et~al.]{defossez2024moshi}
@@ -39,19 +55,19 @@ Jin Xu, Zhifang Guo, Jinzheng He, Hangrui Hu, Ting He, Shuai Bai, Keqin Chen,
 \newblock {Qwen2.5-Omni} technical report.
 \newblock \emph{arXiv preprint arXiv:2503.20215}, 2025{\natexlab{a}}.
 
-\bibitem[Xu et~al.(2025{\natexlab{b}})Xu, Guo, Hu, Chu, Wang, He, Wang, Shi,
-  et~al.]{xu2025qwen3omni}
-Jin Xu, Zhifang Guo, Hangrui Hu, Yunfei Chu, Xiong Wang, Jinzheng He, Yuxuan
-  Wang, Xian Shi, et~al.
-\newblock {Qwen3-Omni} technical report.
-\newblock \emph{arXiv preprint arXiv:2509.17765}, 2025{\natexlab{b}}.
-
 \bibitem[{Kimi Team} et~al.(2025){Kimi Team}, Ding, Ju, Leng, Liu, Liu, Shang,
   Shen, et~al.]{kimi2025audio}
 {Kimi Team}, Ding Ding, Zeqian Ju, Yichong Leng, Songxiang Liu, Tong Liu, Zeyu
   Shang, Kai Shen, et~al.
 \newblock {Kimi-Audio} technical report.
 \newblock \emph{arXiv preprint arXiv:2504.18425}, 2025.
+
+\bibitem[Xu et~al.(2025{\natexlab{b}})Xu, Guo, Hu, Chu, Wang, He, Wang, Shi,
+  et~al.]{xu2025qwen3omni}
+Jin Xu, Zhifang Guo, Hangrui Hu, Yunfei Chu, Xiong Wang, Jinzheng He, Yuxuan
+  Wang, Xian Shi, et~al.
+\newblock {Qwen3-Omni} technical report.
+\newblock \emph{arXiv preprint arXiv:2509.17765}, 2025{\natexlab{b}}.
 
 \bibitem[Roy et~al.(2026)Roy, Raiman, Lee, Ene, Kirby, Kim, Kim, and
   Catanzaro]{roy2026personaplex}
