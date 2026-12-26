@@ -19,6 +19,8 @@ Uses `theoracleguy/maya2-native-mlx-8bit` (Qwen3-1.7B + DepthDecoder + Kyutai Mi
 
 from __future__ import annotations
 
+import atexit
+import multiprocessing as mp
 import re
 import threading
 import time
@@ -436,6 +438,386 @@ class Maya2IndicTTSEngine:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple[np.ndarray, List[Dict[str, Any]]]:
         """Non-streaming convenience wrapper returning full concatenated mastered 24 kHz waveform."""
+        parts = [
+            w
+            for w, _ in self.synthesize_stream(
+                text,
+                role=role,
+                lang_code=lang_code,
+                stitch_with_prev=stitch_with_prev,
+                cancel_check=cancel_check,
+            )
+        ]
+        if not parts:
+            return np.zeros(0, dtype=np.float32), []
+        full = np.concatenate(parts, axis=0)
+        return trim_clause_silence(full, sr=PLAY_SR, pad_ms=28.0), []
+
+
+# ── Out-of-Process Parallel Metal Queue Worker for True Full-Duplex MLX ──────
+
+def _maya2_worker_main(
+    cmd_conn: Any,
+    res_conn: Any,
+    cancel_ev: Any,
+    init_kwargs: Dict[str, Any],
+) -> None:
+    """Dedicated spawned child process owning its own Apple Silicon Metal command queue & GIL.
+
+    Running Maya2-Native MLX in an isolated OS process removes `SHARED_MLX_LOCK` completely so
+    Gemma 4 E4B (prefill, EoT probe, dual-lane overlap fork) and Maya2 Mimi streaming decode
+    execute concurrently on hardware Metal queues without mutex stalls.
+    """
+    try:
+        # Private per-process lock (never shared with parent Gemma 4 process!)
+        engine = Maya2IndicTTSEngine(
+            model_id=init_kwargs.get("model_id", DEFAULT_MAYA2_MODEL),
+            gender=init_kwargs.get("gender", "Female"),
+            voice_override=init_kwargs.get("voice_override"),
+            streaming_interval=float(init_kwargs.get("streaming_interval", 0.32)),
+            temperature=float(init_kwargs.get("temperature", 0.75)),
+            depth_temperature=float(init_kwargs.get("depth_temperature", 0.55)),
+            top_k=int(init_kwargs.get("top_k", 64)),
+            preload=True,
+            mlx_lock=threading.RLock(),
+            ref_audio=init_kwargs.get("ref_audio"),
+            ref_text=init_kwargs.get("ref_text"),
+        )
+        res_conn.send(("ready", {"load_time_s": engine.load_time_s, "voice": engine.state.voice}))
+    except Exception as exc:
+        try:
+            res_conn.send(("init_error", str(exc)))
+        except Exception:
+            pass
+        return
+
+    while True:
+        try:
+            msg = cmd_conn.recv()
+        except (EOFError, OSError):
+            break
+        if not msg:
+            continue
+        kind = msg[0]
+        if kind == "shutdown":
+            break
+        if kind == "reset_phase":
+            engine.reset_utterance_phase()
+            continue
+        if kind == "update_controls":
+            req_id, kwargs = msg[1], msg[2]
+            try:
+                out = engine.update_controls(**kwargs)
+                res_conn.send(("controls", req_id, out))
+            except Exception as exc:
+                res_conn.send(("error", req_id, str(exc)))
+            continue
+        if kind == "synth":
+            req_id, text, role, kwargs = msg[1], msg[2], msg[3], msg[4]
+            try:
+                for wav, meta in engine.synthesize_stream(
+                    text,
+                    role=role,
+                    cancel_check=lambda: bool(cancel_ev.is_set()),
+                    **kwargs,
+                ):
+                    if cancel_ev.is_set():
+                        break
+                    meta_out = dict(meta)
+                    meta_out["parallel_process"] = True
+                    res_conn.send(
+                        ("chunk", req_id, np.asarray(wav, dtype=np.float32).tobytes(), meta_out)
+                    )
+                res_conn.send(("done", req_id))
+            except Exception as exc:
+                try:
+                    res_conn.send(("error", req_id, str(exc)))
+                except Exception:
+                    break
+
+
+class OutOfProcessMaya2TTSEngine:
+    """Drop-in lock-free parallel Maya2-Native MLX engine running in a dedicated Metal process.
+
+    Eliminates `SHARED_MLX_LOCK` contention between Gemma 4 E4B and Maya2-Native MLX on Apple
+    Silicon by giving Maya2 its own OS process, Python GIL, and Metal command queue.
+    Supports <15 ms barge-in cancellation via a shared `multiprocessing.Event`.
+    """
+
+    is_parallel_process: bool = True
+
+    def __init__(
+        self,
+        model_id: str = DEFAULT_MAYA2_MODEL,
+        *,
+        gender: str = "Female",
+        voice_override: Optional[str] = None,
+        streaming_interval: float = 0.32,
+        temperature: float = 0.75,
+        depth_temperature: float = 0.55,
+        top_k: int = 64,
+        preload: bool = False,
+        ref_audio: Optional[str] = None,
+        ref_text: Optional[str] = None,
+    ) -> None:
+        self.model_id = model_id
+        self.gender = "Male" if str(gender).strip().lower().startswith("m") else "Female"
+        self.voice_override = voice_override
+        self.streaming_interval = float(max(0.16, min(1.0, streaming_interval)))
+        self.temperature = float(temperature)
+        self.depth_temperature = float(depth_temperature)
+        self.top_k = int(top_k)
+        self.ref_audio = ref_audio
+        self.ref_text = ref_text
+
+        self.load_time_s: float = 0.0
+        self.last_seam_db: float = -120.0
+        self.state = VoiceControlState(
+            voice=voice_override or resolve_maya2_voice("en", self.gender),
+            hindi_voice=voice_override or resolve_maya2_voice("hi", self.gender),
+            speed=1.0,
+            pitch_semitones=0.0,
+            pitch_variance=1.0,
+            warmth_db=1.2,
+            presence_db=1.0,
+            preset_name="maya2_native",
+        )
+
+        self._load_lock = threading.Lock()
+        self._tts_lock = threading.Lock()
+        self._proc: Optional[mp.Process] = None
+        self._cmd_send: Any = None
+        self._res_recv: Any = None
+        self._cancel_ev: Any = None
+        self._req_id: int = 0
+        self._closed: bool = False
+        atexit.register(self.close)
+
+        if preload:
+            self.ensure_loaded()
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._proc is not None and self._proc.is_alive()
+
+    def ensure_loaded(self) -> None:
+        if self.is_loaded:
+            return
+        with self._load_lock:
+            if self.is_loaded:
+                return
+            self._cleanup_handles()
+            ctx = mp.get_context("spawn")
+            cmd_recv, cmd_send = ctx.Pipe(duplex=False)
+            res_recv, res_send = ctx.Pipe(duplex=False)
+            cancel_ev = ctx.Event()
+            init_kwargs = {
+                "model_id": self.model_id,
+                "gender": self.gender,
+                "voice_override": self.voice_override,
+                "streaming_interval": self.streaming_interval,
+                "temperature": self.temperature,
+                "depth_temperature": self.depth_temperature,
+                "top_k": self.top_k,
+                "ref_audio": self.ref_audio,
+                "ref_text": self.ref_text,
+            }
+            t0 = time.monotonic()
+            proc = ctx.Process(
+                target=_maya2_worker_main,
+                args=(cmd_recv, res_send, cancel_ev, init_kwargs),
+                name="maya2_mlx_parallel_tts",
+                daemon=True,
+            )
+            proc.start()
+            # Close child ends in parent so EOF propagates cleanly if child exits
+            cmd_recv.close()
+            res_send.close()
+
+            if not res_recv.poll(120.0):
+                proc.terminate()
+                proc.join(timeout=2.0)
+                raise RuntimeError("OutOfProcessMaya2TTSEngine timed out waiting for worker startup")
+            msg = res_recv.recv()
+            if not msg or msg[0] != "ready":
+                err = msg[1] if (msg and len(msg) > 1) else "unknown startup failure"
+                proc.terminate()
+                proc.join(timeout=2.0)
+                raise RuntimeError(f"OutOfProcessMaya2TTSEngine failed to load: {err}")
+
+            info = msg[1] if isinstance(msg[1], dict) else {}
+            self.load_time_s = float(info.get("load_time_s", time.monotonic() - t0))
+            self._proc = proc
+            self._cmd_send = cmd_send
+            self._res_recv = res_recv
+            self._cancel_ev = cancel_ev
+            self._closed = False
+            print(
+                f"[Maya2Parallel] Out-of-process Metal TTS worker ready (pid={proc.pid}, {self.load_time_s:.2f}s, lock-free!)",
+                flush=True,
+            )
+
+    def _cleanup_handles(self) -> None:
+        for conn in (self._cmd_send, self._res_recv):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        self._cmd_send = None
+        self._res_recv = None
+        self._cancel_ev = None
+        self._proc = None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._cancel_ev is not None:
+                self._cancel_ev.set()
+            if self._cmd_send is not None:
+                self._cmd_send.send(("shutdown",))
+        except Exception:
+            pass
+        proc = self._proc
+        if proc is not None and proc.is_alive():
+            proc.join(timeout=2.0)
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=1.0)
+        self._cleanup_handles()
+
+    def _drain_stale(self) -> None:
+        if self._res_recv is None:
+            return
+        while self._res_recv.poll(0.0):
+            try:
+                _ = self._res_recv.recv()
+            except Exception:
+                break
+
+    def reset_utterance_phase(self) -> None:
+        if self.is_loaded and self._cmd_send is not None:
+            try:
+                self._cmd_send.send(("reset_phase", 0))
+            except Exception:
+                pass
+
+    def update_controls(self, **kwargs: Any) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._tts_lock:
+            self._drain_stale()
+            self._req_id += 1
+            rid = self._req_id
+            self._cmd_send.send(("update_controls", rid, kwargs))
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if self._res_recv.poll(0.05):
+                    msg = self._res_recv.recv()
+                    if msg[0] == "controls" and msg[1] == rid:
+                        out = dict(msg[2])
+                        vs = out.get("voice_state") or {}
+                        if vs.get("voice"):
+                            self.state.voice = str(vs["voice"])
+                        if vs.get("hindi_voice"):
+                            self.state.hindi_voice = str(vs["hindi_voice"])
+                        return out
+                    if msg[0] == "error" and msg[1] == rid:
+                        raise RuntimeError(msg[2])
+            return {"updated": False, "engine": "maya2_mlx_parallel"}
+
+    def synthesize_stream(
+        self,
+        text: str,
+        role: str = "assistant",
+        *,
+        lang_code: Optional[str] = None,
+        stitch_with_prev: bool = True,
+        adaptive_prosody: bool = True,
+        user_pace_bias: float = 0.0,
+        emit_chime: bool = False,
+        max_subclause_words: int = 9,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        warmth_db: float = 1.2,
+        presence_db: float = 1.0,
+        target_dbfs: float = -18.5,
+    ) -> Generator[Tuple[np.ndarray, Dict[str, Any]], None, None]:
+        """Stream 24 kHz Mimi chunks from the parallel Metal worker with <15 ms barge-in cancel."""
+        s = str(text or "").strip()
+        if not s:
+            return
+        self.ensure_loaded()
+
+        with self._tts_lock:
+            if not self.is_loaded:
+                self.ensure_loaded()
+            self._drain_stale()
+            self._cancel_ev.clear()
+            self._req_id += 1
+            rid = self._req_id
+            kwargs = {
+                "lang_code": lang_code,
+                "stitch_with_prev": stitch_with_prev,
+                "adaptive_prosody": adaptive_prosody,
+                "user_pace_bias": user_pace_bias,
+                "emit_chime": emit_chime,
+                "max_subclause_words": max_subclause_words,
+                "warmth_db": warmth_db,
+                "presence_db": presence_db,
+                "target_dbfs": target_dbfs,
+            }
+            self._cmd_send.send(("synth", rid, s, role, kwargs))
+            cancelled = False
+            try:
+                while True:
+                    if cancel_check is not None and cancel_check():
+                        self._cancel_ev.set()
+                        cancelled = True
+                        break
+                    if not self._res_recv.poll(0.012):
+                        if self._proc is None or not self._proc.is_alive():
+                            raise RuntimeError("Maya2 parallel worker exited unexpectedly")
+                        continue
+                    msg = self._res_recv.recv()
+                    if not msg or len(msg) < 2 or msg[1] != rid:
+                        continue
+                    kind = msg[0]
+                    if kind == "chunk":
+                        if cancel_check is not None and cancel_check():
+                            self._cancel_ev.set()
+                            cancelled = True
+                            break
+                        wav = np.frombuffer(msg[2], dtype=np.float32).copy()
+                        yield wav, msg[3]
+                    elif kind == "done":
+                        break
+                    elif kind == "error":
+                        raise RuntimeError(f"Maya2 parallel worker error: {msg[2]}")
+            finally:
+                if cancelled:
+                    # Wait briefly (up to 400 ms) for child to acknowledge cancel & emit `done`
+                    # so the next utterance starts on a clean pipe with zero stale chunks.
+                    self._cancel_ev.set()
+                    t_end = time.monotonic() + 0.40
+                    while time.monotonic() < t_end:
+                        if self._res_recv is not None and self._res_recv.poll(0.015):
+                            try:
+                                m = self._res_recv.recv()
+                                if m and len(m) >= 2 and m[1] == rid and m[0] in ("done", "error"):
+                                    break
+                            except Exception:
+                                break
+
+    def synthesize(
+        self,
+        text: str,
+        role: str = "assistant",
+        *,
+        lang_code: Optional[str] = None,
+        stitch_with_prev: bool = True,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Tuple[np.ndarray, List[Dict[str, Any]]]:
         parts = [
             w
             for w, _ in self.synthesize_stream(

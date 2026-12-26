@@ -450,7 +450,12 @@ class Gemma4MlxVoiceEngine:
 
 
 class MlxTTSRouter:
-    """Thread-pinned Apple Silicon TTS Router (`maya2` MLX 12-lang default, or `kokoro` / `none`)."""
+    """Lock-free parallel Apple Silicon Maya2 TTS Router (out-of-process Metal queue / remote sidecar).
+
+    By default (`TTS_PARALLEL_PROCESS=1`), spawns `OutOfProcessMaya2TTSEngine` in its own OS
+    process with a dedicated Metal command queue and Python GIL so Gemma 4 E4B and Maya2-Native
+    MLX execute concurrently without `SHARED_MLX_LOCK` serialization.
+    """
 
     def __init__(
         self,
@@ -458,10 +463,18 @@ class MlxTTSRouter:
         *,
         gender: str = "Female",
         voice_override: Optional[str] = None,
+        parallel_process: Optional[bool] = None,
+        remote_url: Optional[str] = None,
     ) -> None:
-        self.backend = str(backend or "maya2").strip().lower()
+        self.remote_url = str(remote_url if remote_url is not None else os.environ.get("TTS_REMOTE_URL", "")).strip().rstrip("/")
+        req_backend = str(backend or "maya2").strip().lower()
+        self.backend = "remote_maya2" if (self.remote_url and req_backend not in ("none", "mock")) else req_backend
         self.gender = "Male" if str(gender).lower().startswith("m") else "Female"
         self.voice_override = voice_override
+        if parallel_process is None:
+            parallel_process = os.environ.get("TTS_PARALLEL_PROCESS", "1").strip().lower() not in ("0", "false", "no")
+        self._parallel_process = bool(parallel_process)
+        self.parallel_mode: str = "none"
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemma4_mlx_tts")
         self._engine: Any = None
         self._backchannel_clips: List[Tuple[str, bytes]] = []
@@ -476,12 +489,26 @@ class MlxTTSRouter:
             print("[MlxTTS] Zero-TTS mode enabled.", flush=True)
             return
 
+        if self.backend == "remote_maya2":
+            from cloud.tts_cuda_router import CloudTTSRouter
+
+            self._engine = CloudTTSRouter(
+                backend="maya2",
+                gender=self.gender,
+                voice_override=self.voice_override,
+                remote_url=self.remote_url,
+            )
+            self.parallel_mode = "remote"
+            print(f"[MlxTTS] Parallel remote Maya2 sidecar ready -> {self.remote_url}", flush=True)
+            return
+
         def _load() -> None:
             if self.backend == "kokoro":
                 try:
                     from voice_dsp_engine import StudioKokoroVoiceEngine
 
                     self._engine = StudioKokoroVoiceEngine(voice=self.voice_override or "af_heart")
+                    self.parallel_mode = "cpu"
                     print("[MlxTTS] Kokoro-82M ready.", flush=True)
                     return
                 except Exception as exc:
@@ -489,23 +516,52 @@ class MlxTTSRouter:
                     self.backend = "maya2"
 
             try:
-                from indic_maya2_tts import Maya2IndicTTSEngine
-                from indic_svara_tts import SHARED_MLX_LOCK
+                if self._parallel_process:
+                    from indic_maya2_tts import OutOfProcessMaya2TTSEngine
 
-                self._engine = Maya2IndicTTSEngine(
-                    gender=self.gender,
-                    voice_override=self.voice_override,
-                    preload=True,
-                    mlx_lock=SHARED_MLX_LOCK,
-                )
-                print(f"[MlxTTS] Maya2-Native MLX ready (gender={self.gender}).", flush=True)
+                    self._engine = OutOfProcessMaya2TTSEngine(
+                        gender=self.gender,
+                        voice_override=self.voice_override,
+                        preload=True,
+                    )
+                    self.parallel_mode = "process"
+                    print(
+                        f"[MlxTTS] Maya2-Native MLX ready in PARALLEL Metal process (gender={self.gender}, lock-free!).",
+                        flush=True,
+                    )
+                else:
+                    from indic_maya2_tts import Maya2IndicTTSEngine
+                    from indic_svara_tts import SHARED_MLX_LOCK
+
+                    self._engine = Maya2IndicTTSEngine(
+                        gender=self.gender,
+                        voice_override=self.voice_override,
+                        preload=True,
+                        mlx_lock=SHARED_MLX_LOCK,
+                    )
+                    self.parallel_mode = "in_process"
+                    print(f"[MlxTTS] Maya2-Native MLX ready in-process (gender={self.gender}).", flush=True)
             except Exception as exc:
                 print(f"[MlxTTS] Maya2-Native MLX unavailable ({exc}); running in zero-TTS mode.", flush=True)
                 self.backend = "none"
+                self.parallel_mode = "none"
 
         self._executor.submit(_load).result()
         if self.backend != "none" and self._engine is not None:
             threading.Thread(target=self._prewarm_backchannels, daemon=True).start()
+
+    @property
+    def is_parallel(self) -> bool:
+        return self.parallel_mode in ("process", "remote", "cpu")
+
+    def close(self) -> None:
+        self._closed = True
+        eng = self._engine
+        if eng is not None and hasattr(eng, "close"):
+            try:
+                eng.close()
+            except Exception:
+                pass
 
     def _prewarm_backchannels(self) -> None:
         """Pre-synthesize tiny soft active-listening backchannel clips (0 ms runtime cost!).

@@ -106,7 +106,7 @@ from gemma4_versions import (
     resolve_version,
 )
 from mlx_v8_talker import normalize_for_spoken_tts
-from indic_maya2_tts import Maya2IndicTTSEngine
+from indic_maya2_tts import Maya2IndicTTSEngine, OutOfProcessMaya2TTSEngine
 from indic_svara_tts import SHARED_MLX_LOCK, SvaraIndicTTSEngine
 from voice_dsp_engine import VOICE_PRESETS, StudioKokoroVoiceEngine, detect_script_lang
 
@@ -850,7 +850,23 @@ def _build_tts_engine(args: argparse.Namespace, spec: VoiceAgentVersionSpec) -> 
     tts_mode = _resolve_tts_mode(args, spec)
 
     if tts_mode == "maya2":
-        print("[TTS] Single-model mode: Maya2-Native ONLY (Kokoro skipped — saves ~500 MB RAM!)", flush=True)
+        use_parallel = (
+            not bool(getattr(args, "no_parallel_tts", False))
+            and os.environ.get("TTS_PARALLEL_PROCESS", "1").strip().lower() not in ("0", "false", "no")
+        )
+        if use_parallel:
+            print(
+                "[TTS] Single-model PARALLEL mode: Out-of-process Maya2-Native Metal worker (lock-free full-duplex!)",
+                flush=True,
+            )
+            return OutOfProcessMaya2TTSEngine(
+                gender=getattr(args, "indic_gender", "Female"),
+                voice_override=getattr(args, "maya_voice", None),
+                preload=True,
+                ref_audio=getattr(args, "ref_audio", None),
+                ref_text=getattr(args, "ref_text", None),
+            )
+        print("[TTS] Single-model mode: Maya2-Native ONLY in-process (Kokoro skipped — saves ~500 MB RAM!)", flush=True)
         return Maya2IndicTTSEngine(
             gender=getattr(args, "indic_gender", "Female"),
             voice_override=getattr(args, "maya_voice", None),
@@ -1011,13 +1027,20 @@ def _speak_clause_worker(
                     if gen_id == get_active_gen():
                         _push_to_player(player, np.zeros(int(0.028 * PLAY_SR), dtype=np.float32), "")
                     continue
-            # If this clause will run on MLX Metal GPU (Maya2 or Svara TTS), let Gemma 4 finish its
-            # short ~250 ms reply first so neither model starves the other on Metal!
-            uses_mlx_tts = isinstance(tts, (Maya2IndicTTSEngine, SvaraIndicTTSEngine)) or (
-                getattr(tts, "indic_engine", None) is not None
-                and (sub_lang != "en" or getattr(tts, "use_svara_for_english", False))
+            # Only wait for Gemma 4 to finish when TTS shares the SAME in-process Metal lock!
+            # With `OutOfProcessMaya2TTSEngine` (`is_parallel_process=True`), Maya2 runs in its own
+            # Metal process so Clause 1 streams IMMEDIATELY while Gemma 4 is still decoding Clause 2!
+            uses_shared_mlx_tts = (
+                not getattr(tts, "is_parallel_process", False)
+                and (
+                    isinstance(tts, (Maya2IndicTTSEngine, SvaraIndicTTSEngine))
+                    or (
+                        getattr(tts, "indic_engine", None) is not None
+                        and (sub_lang != "en" or getattr(tts, "use_svara_for_english", False))
+                    )
+                )
             )
-            if uses_mlx_tts and llm_busy_ev is not None:
+            if uses_shared_mlx_tts and llm_busy_ev is not None:
                 t_wait = time.monotonic()
                 while llm_busy_ev.is_set() and gen_id == get_active_gen() and (time.monotonic() - t_wait) < 1.5:
                     time.sleep(0.01)
@@ -1292,7 +1315,11 @@ def run_self_test(args: argparse.Namespace) -> None:
         strip_vision=True,
         kv_bits=args.kv_bits,
         system_prompt=build_streaming_system_prompt(lang=args.lang, memory_block=mem_block, version=spec),
-        mlx_lock=SHARED_MLX_LOCK if tts_mode in ("maya2", "svara", "hybrid") else None,
+        mlx_lock=(
+            SHARED_MLX_LOCK
+            if (tts_mode in ("maya2", "svara", "hybrid") and not getattr(tts, "is_parallel_process", False))
+            else None
+        ),
     )
     delivery_q = ProactiveDeliveryQueue(normal_idle_s=0.0, urgent_idle_s=0.0)
     orchestrator = BackgroundAgentOrchestrator(delivery_q) if spec.multi_agent_orchestrator else None
@@ -1437,7 +1464,11 @@ def run_live(args: argparse.Namespace) -> None:
         strip_vision=True,
         kv_bits=args.kv_bits,
         system_prompt=build_streaming_system_prompt(lang=args.lang, memory_block=mem_block, version=spec),
-        mlx_lock=SHARED_MLX_LOCK if tts_mode in ("maya2", "svara", "hybrid") else None,
+        mlx_lock=(
+            SHARED_MLX_LOCK
+            if (tts_mode in ("maya2", "svara", "hybrid") and not getattr(tts, "is_parallel_process", False))
+            else None
+        ),
     )
     print(
         f"[Ready] v{spec.semver} loaded in {engine.load_time_s:.1f}s | "
@@ -2537,6 +2568,8 @@ def run_live(args: argparse.Namespace) -> None:
             sd_out_stream.close()
         if hasattr(player, "close"):
             player.close()
+        if hasattr(tts, "close"):
+            tts.close()
         engine.close()
 
 
@@ -2548,6 +2581,7 @@ def main() -> None:
     p.add_argument("--adapter", type=str, default=None, help="Optional LoRA adapter path, HF repo ID, or 'none' for base Gemma 4 E4B")
     p.add_argument("-p", "--profile", "--config", dest="profile", type=str, default=None, help="Short profile name (assistant, logistics, retail) or YAML config path")
     p.add_argument("--tools_config", type=str, default=None, help="Optional YAML/JSON declarative tool config (e.g. configs/tools_default.yaml)")
+    p.add_argument("--no_parallel_tts", "--no-parallel-tts", dest="no_parallel_tts", action="store_true", help="Run Maya2 TTS in-process (shared Metal lock) instead of parallel Metal child process")
     p.add_argument("--escalation_model", type=str, default=None, help="v11+: Override async LLM escalation / SWM compiler model (default: gemini-3.5-flash-lite)")
     p.add_argument("--escalation_webhook", type=str, default=None, help="v11+: Optional human/ops escalation webhook URL (Slack/PagerDuty/Dispatch)")
     p.add_argument("--no_escalation", action="store_true", help="v11+: Disable async escalation layer")

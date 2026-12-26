@@ -271,7 +271,12 @@ class CloudRuntimeState:
                     stage_cb=lambda s: setattr(self, "load_stage", s),
                 )
                 self.load_stage = f"loading_tts:{tts_backend}"
-                self.tts = CloudTTSRouter(backend=tts_backend, gpu_lock=self.gpu_lock)
+                self.tts = CloudTTSRouter(
+                    backend=tts_backend,
+                    gender=os.environ.get("TTS_GENDER", "Female"),
+                    voice_override=os.environ.get("TTS_VOICE") or None,
+                    gpu_lock=self.gpu_lock,
+                )
 
             # Build a preview summary of active tools & initialize profile Symbolic World Model
             self.load_stage = "building_tools"
@@ -287,7 +292,8 @@ class CloudRuntimeState:
             wm_active = self.world_model.summary()["active_count"] if self.world_model is not None else 0
             print(
                 f"[CloudServer] Ready | profile={self.tool_bundle.profile} | "
-                f"tools={len(tmp_info['active_tools'])} | swm_active_rules={wm_active} | tts={self.tts.backend}",
+                f"tools={len(tmp_info['active_tools'])} | swm_active_rules={wm_active} | "
+                f"tts={self.tts.backend} (parallel={getattr(self.tts, 'is_parallel', False)})",
                 flush=True,
             )
         except BaseException as exc:
@@ -348,6 +354,11 @@ async def lifespan(app: FastAPI):
         # Bind port 8080 immediately for Cloud Run startup probe while GPU weights load cleanly in background
         threading.Thread(target=STATE.load_all, daemon=True).start()
     yield
+    if STATE.tts is not None and hasattr(STATE.tts, "close"):
+        try:
+            STATE.tts.close()
+        except Exception:
+            pass
 
 
 app = FastAPI(
@@ -440,6 +451,7 @@ async def readyz() -> JSONResponse:
             "engine_backend": STATE.engine_backend,
             "profile": STATE.tool_bundle.profile,
             "tts_backend": getattr(STATE.tts, "backend", "none"),
+            "tts_parallel": bool(getattr(STATE.tts, "is_parallel", False)),
             "active_sessions": STATE.active_sessions,
             "tool_count": len(STATE.tools_summary.get("active_tools") or []),
             "world_model_active_rules": STATE.world_model.summary()["active_count"] if STATE.world_model is not None else 0,
@@ -1451,6 +1463,7 @@ async def ws_voice(ws: WebSocket) -> None:
                 "version": "14.5.0",
                 "engine_backend": STATE.engine_backend,
                 "tts_backend": getattr(STATE.tts, "backend", "none"),
+            "tts_parallel": bool(getattr(STATE.tts, "is_parallel", False)),
                 "profile": bundle.profile,
                 "tools": t_info["active_tools"],
                 "tts": tts_enabled,

@@ -1,0 +1,106 @@
+{
+  "in_process_shared_lock": {
+    "wall_p50_ms": 4728.8,
+    "tts_ttfa_p50_ms": 183.8,
+    "llm_eot_p50_ms": 603.0,
+    "llm_fork_p50_ms": 4093.9,
+    "speedup_p50": 1.91,
+    "runs": [
+      {
+        "mode": "inproc_shared_lock #1",
+        "wall_ms": 5014.3,
+        "tts_ttfa_ms": 188.2,
+        "tts_total_ms": 4724.3,
+        "tts_chunks": 28,
+        "tts_audio_s": 8.96,
+        "llm_eot_ms": 658.8,
+        "llm_fork_ms": 4269.9,
+        "llm_total_ms": 4928.7,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 4638.8,
+        "concurrency_speedup": 1.93
+      },
+      {
+        "mode": "inproc_shared_lock #2",
+        "wall_ms": 4728.8,
+        "tts_ttfa_ms": 183.8,
+        "tts_total_ms": 4372.5,
+        "tts_chunks": 28,
+        "tts_audio_s": 8.96,
+        "llm_eot_ms": 603.0,
+        "llm_fork_ms": 4040.4,
+        "llm_total_ms": 4643.4,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 4287.2,
+        "concurrency_speedup": 1.91
+      },
+      {
+        "mode": "inproc_shared_lock #3",
+        "wall_ms": 4649.5,
+        "tts_ttfa_ms": 179.9,
+        "tts_total_ms": 4315.5,
+        "tts_chunks": 27,
+        "tts_audio_s": 8.64,
+        "llm_eot_ms": 473.7,
+        "llm_fork_ms": 4093.9,
+        "llm_total_ms": 4567.7,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 4233.9,
+        "concurrency_speedup": 1.91
+      }
+    ]
+  },
+  "out_of_process_parallel_metal": {
+    "wall_p50_ms": 4133.8,
+    "tts_ttfa_p50_ms": 231.7,
+    "llm_eot_p50_ms": 164.3,
+    "llm_fork_p50_ms": 1080.1,
+    "speedup_p50": 1.31,
+    "barge_in_cancel_ms": 143.2,
+    "post_barge_in_chunks": 7,
+    "runs": [
+      {
+        "mode": "parallel_metal_proc #1",
+        "wall_ms": 4375.9,
+        "tts_ttfa_ms": 822.8,
+        "tts_total_ms": 4375.8,
+        "tts_chunks": 26,
+        "tts_audio_s": 8.04,
+        "llm_eot_ms": 136.4,
+        "llm_fork_ms": 960.2,
+        "llm_total_ms": 1096.6,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 1096.6,
+        "concurrency_speedup": 1.25
+      },
+      {
+        "mode": "parallel_metal_proc #2",
+        "wall_ms": 4133.8,
+        "tts_ttfa_ms": 213.2,
+        "tts_total_ms": 4133.7,
+        "tts_chunks": 27,
+        "tts_audio_s": 8.64,
+        "llm_eot_ms": 164.3,
+        "llm_fork_ms": 1104.6,
+        "llm_total_ms": 1268.9,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 1268.9,
+        "concurrency_speedup": 1.31
+      },
+      {
+        "mode": "parallel_metal_proc #3",
+        "wall_ms": 4039.3,
+        "tts_ttfa_ms": 231.7,
+        "tts_total_ms": 4039.2,
+        "tts_chunks": 26,
+        "tts_audio_s": 8.32,
+        "llm_eot_ms": 180.7,
+        "llm_fork_ms": 1080.1,
+        "llm_total_ms": 1260.8,
+        "fork_action": "KEEP_TALKING_AND_FORK",
+        "overlap_ms": 1260.8,
+        "concurrency_speedup": 1.31
+      }
+    ]
+  }
+}
