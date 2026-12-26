@@ -5,21 +5,6 @@
   \providecommand{\doi}[1]{doi: #1}\else
   \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
 
-\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
-  Zeghidour, et~al.]{defossez2024moshi}
-Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
-  Neil Zeghidour, et~al.
-\newblock Moshi: a speech-text foundation model for real-time dialogue.
-\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
-
-\bibitem[Wang et~al.(2024)Wang, Li, Fu, Shen, Xie, Li, Sun, and
-  Ma]{wang2024freezeomni}
-Xiong Wang, Yangze Li, Chaoyou Fu, Yunhang Shen, Lei Xie, Ke~Li, Xing Sun, and
-  Long Ma.
-\newblock {Freeze-Omni}: A smart and low latency speech-to-speech dialogue
-  model with frozen {LLM}.
-\newblock \emph{arXiv preprint arXiv:2411.00774}, 2024.
-
 \bibitem[{Gemma Team, Google DeepMind}(2026)]{gemma4_2026}
 {Gemma Team, Google DeepMind}.
 \newblock {Gemma 4} technical report: Audio-native multimodal models for edge
@@ -31,44 +16,6 @@ Xiong Wang, Yangze Li, Chaoyou Fu, Yunhang Shen, Lei Xie, Ke~Li, Xing Sun, and
 \newblock {Maya2-Native}: Causal {Mimi}-streaming multilingual {Indic}
   text-to-speech.
 \newblock \url{https://huggingface.co/maya-research/maya2-native}, 2026.
-
-\bibitem[Chandrasekaran(2026{\natexlab{a}})]{chandrasekaran2026gemma4duplex}
-Aswin Chandrasekaran.
-\newblock {Gemma 4 E4B} full-duplex voice agent (\texttt{v14.6}): Open-source
-  code, benchmarks, and {LoRA} weights.
-\newblock \url{https://github.com/aswincsekar/gemma4-duplex-voice},
-  2026{\natexlab{a}}.
-
-\bibitem[Xie and Wu(2024)]{xie2024miniomni}
-Zhifei Xie and Changqiao Wu.
-\newblock {Mini-Omni}: Language models can hear, talk while thinking in
-  streaming.
-\newblock \emph{arXiv preprint arXiv:2408.16725}, 2024.
-
-\bibitem[Fang et~al.(2024)Fang, Guo, Zhou, Ma, Zhang, and
-  Feng]{fang2024llamaomni}
-Qingkai Fang, Shoutao Guo, Yan Zhou, Zhengrui Ma, Shaolei Zhang, and Yang Feng.
-\newblock {LLaMA-Omni}: Seamless speech interaction with large language models.
-\newblock \emph{arXiv preprint arXiv:2409.06666}, 2024.
-
-\bibitem[Chandrasekaran(2026{\natexlab{b}})]{chandrasekaran2026midlayer}
-Aswin Chandrasekaran.
-\newblock Mid-layer speech alignment: From 2.4-second closed-form ridge to
-  local full-duplex tool-using voice agents.
-\newblock \emph{arXiv preprint arXiv:2612.14970}, 2026{\natexlab{b}}.
-
-\bibitem[Gulati et~al.(2020)Gulati, Qin, Chiu, Parmar, Zhang, Yu, Han, Wang,
-  Zhang, Wu, and Pang]{gulati2020conformer}
-Anmol Gulati, James Qin, Chung-Cheng Chiu, Niki Parmar, Yu~Zhang, Jiahui Yu,
-  Wei Han, Shibo Wang, Zhengdong Zhang, Yonghui Wu, and Ruoming Pang.
-\newblock Conformer: Convolution-augmented transformer for speech recognition.
-\newblock In \emph{Interspeech}, pages 5036--5040, 2020.
-
-\bibitem[Hannun et~al.(2023)Hannun, Digani, Katharopoulos, and
-  Collobert]{mlx2023}
-Awni Hannun, Jagrit Digani, Angelos Katharopoulos, and Ronan Collobert.
-\newblock {MLX}: Efficient and flexible machine learning on {Apple} silicon.
-\newblock \url{https://github.com/ml-explore/mlx}, 2023.
 
 \bibitem[Skantze(2021)]{skantze2021turn}
 Gabriel Skantze.
@@ -83,11 +30,51 @@ Erik Ekstedt and Gabriel Skantze.
 \newblock In \emph{Findings of the Association for Computational Linguistics:
   EMNLP 2020}, pages 2981--2990, 2020.
 
-\bibitem[Leviathan et~al.(2023)Leviathan, Kalman, and
-  Matias]{leviathan2023speculative}
-Yaniv Leviathan, Matan Kalman, and Yossi Matias.
-\newblock Fast inference from transformers via speculative decoding.
-\newblock In \emph{International Conference on Machine Learning (ICML)}, 2023.
+\bibitem[D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Amodei,
+  Zeghidour, et~al.]{defossez2024moshi}
+Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Amodei,
+  Neil Zeghidour, et~al.
+\newblock Moshi: a speech-text foundation model for real-time dialogue.
+\newblock \emph{arXiv preprint arXiv:2410.00037}, 2024.
+
+\bibitem[Xie and Wu(2024)]{xie2024miniomni}
+Zhifei Xie and Changqiao Wu.
+\newblock {Mini-Omni}: Language models can hear, talk while thinking in
+  streaming.
+\newblock \emph{arXiv preprint arXiv:2408.16725}, 2024.
+
+\bibitem[Fang et~al.(2024)Fang, Guo, Zhou, Ma, Zhang, and
+  Feng]{fang2024llamaomni}
+Qingkai Fang, Shoutao Guo, Yan Zhou, Zhengrui Ma, Shaolei Zhang, and Yang Feng.
+\newblock {LLaMA-Omni}: Seamless speech interaction with large language models.
+\newblock \emph{arXiv preprint arXiv:2409.06666}, 2024.
+
+\bibitem[Wang et~al.(2024)Wang, Li, Fu, Shen, Xie, Li, Sun, and
+  Ma]{wang2024freezeomni}
+Xiong Wang, Yangze Li, Chaoyou Fu, Yunhang Shen, Lei Xie, Ke~Li, Xing Sun, and
+  Long Ma.
+\newblock {Freeze-Omni}: A smart and low latency speech-to-speech dialogue
+  model with frozen {LLM}.
+\newblock \emph{arXiv preprint arXiv:2411.00774}, 2024.
+
+\bibitem[Chandrasekaran(2026{\natexlab{a}})]{chandrasekaran2026midlayer}
+Aswin Chandrasekaran.
+\newblock Mid-layer speech alignment: From 2.4-second closed-form ridge to
+  local full-duplex tool-using voice agents.
+\newblock \emph{arXiv preprint arXiv:2612.14970}, 2026{\natexlab{a}}.
+
+\bibitem[Gulati et~al.(2020)Gulati, Qin, Chiu, Parmar, Zhang, Yu, Han, Wang,
+  Zhang, Wu, and Pang]{gulati2020conformer}
+Anmol Gulati, James Qin, Chung-Cheng Chiu, Niki Parmar, Yu~Zhang, Jiahui Yu,
+  Wei Han, Shibo Wang, Zhengdong Zhang, Yonghui Wu, and Ruoming Pang.
+\newblock Conformer: Convolution-augmented transformer for speech recognition.
+\newblock In \emph{Interspeech}, pages 5036--5040, 2020.
+
+\bibitem[Hannun et~al.(2023)Hannun, Digani, Katharopoulos, and
+  Collobert]{mlx2023}
+Awni Hannun, Jagrit Digani, Angelos Katharopoulos, and Ronan Collobert.
+\newblock {MLX}: Efficient and flexible machine learning on {Apple} silicon.
+\newblock \url{https://github.com/ml-explore/mlx}, 2023.
 
 \bibitem[Hu et~al.(2022)Hu, Shen, Wallis, Allen-Zhu, Li, Wang, Wang, and
   Chen]{hu2022lora}
@@ -96,5 +83,18 @@ Edward~J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean
 \newblock {LoRA}: Low-rank adaptation of large language models.
 \newblock In \emph{International Conference on Learning Representations
   (ICLR)}, 2022.
+
+\bibitem[Leviathan et~al.(2023)Leviathan, Kalman, and
+  Matias]{leviathan2023speculative}
+Yaniv Leviathan, Matan Kalman, and Yossi Matias.
+\newblock Fast inference from transformers via speculative decoding.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2023.
+
+\bibitem[Chandrasekaran(2026{\natexlab{b}})]{chandrasekaran2026gemma4duplex}
+Aswin Chandrasekaran.
+\newblock {Gemma 4 E4B} full-duplex voice agent (\texttt{v14.6}): Open-source
+  code, benchmarks, and {LoRA} weights.
+\newblock \url{https://github.com/aswincsekar/gemma4-duplex-voice},
+  2026{\natexlab{b}}.
 
 \end{thebibliography}
