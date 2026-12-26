@@ -256,7 +256,7 @@ Table~\ref{tab:latency_parallel} and Figure~\ref{fig:ablation_parallel}b report 
 LLM TTFT (Offline Prefill) & 194.5 & 247.5 & 266.2 & Mid-Speech EoT Check (ms) & 603.0 & \textbf{164.3} & \textbf{3.67$\times$} \\
 LLM TTFT (\texttt{L0..23} Streaming) & 89.6 & 94.4 & 95.0 & Mid-Speech Overlap Fork (ms) & 4093.9 & \textbf{1080.1} & \textbf{3.79$\times$} \\
 LLM TTFT (Speculative Listening) & \textbf{0.0} & \textbf{0.1} & \textbf{0.1} & Total Concurrent Wall Time (ms) & 4728.8 & \textbf{4133.8} & $-595$\,ms \\
-Zero-Weight EoT Probe & 106.0 & 117.0 & 117.9 & Maya2 First Audio (loaded, ms) & 183.8 & 213.2 & $+29.4$\,ms \\
+Zero-Weight EoT Probe & 106.0 & 117.0 & 117.9 & Maya2 First Audio (loaded, ms) & 183.8 & 231.7 & $+47.9$\,ms \\
 Overlap Router (Full 5-Lane) & 688.8 & 918.9 & 979.7 & Barge-In Pipe Drain (ms) & Blocked & \textbf{143.2} & Clean \\
 Maya2-Native First Audio (4 langs) & \textbf{171.5} & \textbf{173.6} & \textbf{174.4} & \multicolumn{4}{l}{\textit{Early-Stop Interruption P50 = 306.3\,ms (\texttt{FDB v1.5}, 3.05$\times$ faster)}} \\
 \midrule
