@@ -168,12 +168,29 @@ def test_deterministic_pretool_verifier_redirects_transforms_and_preconditions(t
     assert dec_block.block_payload["needs_confirmation"] is True
     assert "LD-4821" in dec_block.block_payload["ask_user"]
 
+    # Even if the LLM hallucinates `confirmed=True` in tool args, server-owned `driver_confirmed` slot still blocks!
+    dec_hallucinated = wm_freight.verify_and_transform_tool_call(
+        "book_load",
+        {"load_id": "LD-4821", "confirmed": True},
+        session_state=f_sess,
+    )
+    assert dec_hallucinated.decision == "block"
+    assert f_sess.verified_slots.get("pending_confirm_slot") == "driver_confirmed"
+
+    # Once the user explicitly confirms in a follow-up turn, SWM unlocks `driver_confirmed`
+    wm_freight.learn_from_user_utterance("Yes, go ahead and book it.", session_state=f_sess)
+    assert f_sess.has_slot("driver_confirmed")
+
     dec_allow = wm_freight.verify_and_transform_tool_call(
         "book_load",
         {"load_id": "LD-4821", "confirmed": True},
         session_state=f_sess,
     )
     assert dec_allow.decision == "allow"
+
+    # One-shot consumption: after `book_load` succeeds, `driver_confirmed` resets for the next booking
+    wm_freight.observe_tool_result("book_load", {"load_id": "LD-4821", "booked": True}, session_state=f_sess)
+    assert not f_sess.has_slot("driver_confirmed")
 
     # State machine transitions on tool completion
     wm_freight.observe_tool_result("find_loads", {"loads": [{"id": "LD-4821"}]}, session_state=f_sess)
@@ -608,3 +625,80 @@ def test_cloud_server_session_scoped_swm_multi_tenant_isolation(monkeypatch: pyt
         with client.websocket_connect("/ws/voice?session_id=tenant_alpha") as ws_a2:
             ready_a2 = ws_a2.receive_json()
             assert any("Chennai" in r["instruction"] for r in ready_a2["world_model_rules"])
+
+
+def test_render_compact_isolates_persistent_aliases_from_active_location(tmp_path: Path) -> None:
+    """Persistent alias `home_city` must NOT collide with transient `last_location` in `[WORLD_STATE]`."""
+    wm = SymbolicWorldModel(profile="cloud_voice_assistant", store_path=tmp_path / "slot_iso.json")
+    sess = SessionWorldState(session_id="iso_1")
+    wm.learn_from_user_utterance("Remember my home city is Chennai.", session_state=sess)
+    wm.observe_tool_result("check_weather", {"location": "Pune, Maharashtra, India"}, session_state=sess)
+
+    compact = sess.render_compact()
+    assert "last_location=Pune" in compact
+    assert "home_city" not in compact
+    assert "Chennai" not in compact
+
+
+def test_multilingual_hindi_tamil_overlap_steering_cues() -> None:
+    """Verify Hindi & Tamil cancel/interrupt/replace cues override noisy overlap misclassifications."""
+    from agents.duplex_overlap import parse_overlap_fork_output
+
+    d_hi_cancel = parse_overlap_fork_output(
+        'INTENT: BACKCHANNEL\nHEARD: छोड़ो मत ढूंढो उसे\nTOOL: none',
+        available_tools=["check_weather"],
+    )
+    assert d_hi_cancel.intent == "CANCEL_TOOL"
+    assert d_hi_cancel.action == "CANCEL_TOOL"
+
+    d_ta_cancel = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: அதை செக் பண்ண வேண்டாம்\nTOOL: check_weather {"location": "Chennai"}',
+        available_tools=["check_weather"],
+    )
+    assert d_ta_cancel.intent == "CANCEL_TOOL"
+    assert d_ta_cancel.tool_calls == []
+
+    d_ta_int = parse_overlap_fork_output(
+        'INTENT: BACKCHANNEL\nHEARD: nillu nillu yenna songingga\nTOOL: none',
+        available_tools=["check_weather"],
+    )
+    assert d_ta_int.intent == "INTERRUPT"
+    assert d_ta_int.action == "HARD_INTERRUPT"
+
+    d_ta_repl = parse_overlap_fork_output(
+        'INTENT: ADDITIVE\nHEARD: அதை மாத்தி புனே போடுங்க\nTOOL: check_weather {"location": "Pune"}',
+        available_tools=["check_weather"],
+    )
+    assert d_ta_repl.intent == "REPLACE_TOOL"
+    assert d_ta_repl.action == "REPLACE_TOOL"
+
+
+def test_mlx_tts_router_live_turn_preempts_backchannel_prewarm() -> None:
+    """Verify MlxTTSRouter yields backchannel prewarming immediately when a live user turn arrives."""
+    import time
+    import numpy as np
+    from cloud.gemma4_mlx_engine import MlxTTSRouter
+
+    router = MlxTTSRouter(backend="none")
+    call_order: list[str] = []
+
+    class _FakeTTSEngine:
+        def synthesize_stream(self, text: str, *, cancel_check=None):
+            call_order.append(f"start:{text}")
+            for i in range(4):
+                if cancel_check is not None and cancel_check():
+                    call_order.append(f"aborted:{text}")
+                    return
+                time.sleep(0.02)
+                yield np.zeros(240, dtype=np.float32), {"chunk": i}
+            call_order.append(f"done:{text}")
+
+    router.backend = "maya2"
+    router._engine = _FakeTTSEngine()
+    t0 = time.monotonic()
+    chunks = list(router.synthesize_stream("Live user reply."))
+    dt_ms = (time.monotonic() - t0) * 1000.0
+    assert len(chunks) == 4
+    assert dt_ms < 250.0
+    assert call_order[0] == "start:Live user reply."
+    router._closed = True

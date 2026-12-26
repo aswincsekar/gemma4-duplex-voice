@@ -238,15 +238,26 @@ class SessionWorldState:
             self.applied_rule_ids = self.applied_rule_ids[-16:]
 
     def render_compact(self, max_chars: int = 160) -> str:
-        """Render a crisp 1-line symbolic state tag suitable for turn_prefix injection."""
-        if self.current_state == "idle" and not self.verified_slots:
+        """Render a crisp 1-line symbolic state tag suitable for turn_prefix injection.
+
+        Excludes persistent user-preference/alias slots (`home_city`, `office_city`, `unit_pref`,
+        `pending_confirm_slot`) so deictic references like "there" bind unambiguously to the active
+        conversational focus (`last_location` / `last_region`) while aliases remain handled
+        deterministically by pre-tool `param_transform` rules.
+        """
+        _EXCLUDED_PROMPT_SLOTS = frozenset({"home_city", "office_city", "unit_pref", "pending_confirm_slot"})
+        visible_slots = [
+            (k, v)
+            for k, v in self.verified_slots.items()
+            if v and k not in _EXCLUDED_PROMPT_SLOTS
+        ]
+        if self.current_state == "idle" and not visible_slots:
             return ""
         parts = [f"state={self.current_state}"]
-        if self.verified_slots:
+        if visible_slots:
             slot_items = [
                 f"{k}={v}" if not isinstance(v, bool) else k
-                for k, v in list(self.verified_slots.items())[:5]
-                if v
+                for k, v in visible_slots[:5]
             ]
             if slot_items:
                 parts.append("slots=" + ",".join(slot_items))
@@ -403,14 +414,14 @@ DEFAULT_PROFILE_SEEDS: Dict[str, Dict[str, Any]] = {
                 "rule_id": "SWM-SEED-BOOK-CONFIRM",
                 "kind": "precondition",
                 "status": "active",
-                "confidence": 0.95,
+                "confidence": 0.98,
                 "source": "seed",
                 "applies_to_tools": ["book_load"],
                 "trigger_patterns": [],
-                "instruction": "Before booking a load, verify available loads first and confirm the load ID with the driver.",
+                "instruction": "Before booking a load, require an explicit server-verified driver confirmation turn (cannot be bypassed by model-generated args).",
                 "action": {
-                    "op": "require_param_truthy",
-                    "param": "confirmed",
+                    "op": "require_slot",
+                    "slot": "driver_confirmed",
                     "ask_user": "Just to be sure, should I go ahead and book load {load_id} for you?",
                 },
             },
@@ -902,6 +913,8 @@ class SymbolicWorldModel:
                             act.get("ask_user") or f"Please complete {req_slot} before running {cur_tool}.",
                             cur_params,
                         )
+                        if session_state is not None:
+                            session_state.set_slot("pending_confirm_slot", req_slot)
                         matched_ids.append(rule.rule_id)
                         notes.append(f"{rule.rule_id}: blocked {cur_tool} (missing slot '{req_slot}')")
                         self._bump_rule_hits(matched_ids)
@@ -1017,6 +1030,10 @@ class SymbolicWorldModel:
                         session_state.set_slot("last_destination", str(payload["destination"]))
                     if payload.get("load_id"):
                         session_state.set_slot("last_load_id", str(payload["load_id"]))
+                    if tool_name == "book_load":
+                        # One-shot confirmation: consume `driver_confirmed` so subsequent bookings re-confirm
+                        session_state.verified_slots.pop("driver_confirmed", None)
+                        session_state.verified_slots.pop("pending_confirm_slot", None)
             with self._lock:
                 for tr in self._transitions:
                     if tr.event == event_name and (tr.from_state == "*" or tr.from_state == session_state.current_state):
@@ -1048,6 +1065,27 @@ class SymbolicWorldModel:
         if not self.config.enabled:
             return []
         txt = " ".join(str(utterance or "").strip().split())
+        if not txt:
+            return []
+
+        # 0. Server-owned explicit confirmation check (fulfills pending `require_slot` preconditions)
+        if session_state is not None:
+            pending_slot = str(session_state.verified_slots.get("pending_confirm_slot") or "").strip()
+            if pending_slot:
+                _CONFIRM_YES_RE = re.compile(
+                    r"\b(?:yes|yeah|yep|yup|sure|confirm(?:ed)?|go\s+ahead|proceed|book\s+it|lock\s+it\s+in|do\s+it|approved?)\b|हाँ|हां|ஆமா|சரி",
+                    re.IGNORECASE,
+                )
+                _CONFIRM_NO_RE = re.compile(
+                    r"\b(?:no|nope|cancel|don'?t|stop|never\s*mind|wait|hold\s+on)\b|नहीं|मत|வேணாம்|வேண்டாம்",
+                    re.IGNORECASE,
+                )
+                if _CONFIRM_NO_RE.search(txt):
+                    session_state.verified_slots.pop("pending_confirm_slot", None)
+                elif _CONFIRM_YES_RE.search(txt):
+                    session_state.set_slot(pending_slot, True)
+                    session_state.verified_slots.pop("pending_confirm_slot", None)
+
         if len(txt) < 8:
             return []
 

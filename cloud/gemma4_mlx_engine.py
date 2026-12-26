@@ -467,6 +467,10 @@ class MlxTTSRouter:
         self._backchannel_clips: List[Tuple[str, bytes]] = []
         self._bc_idx: int = 0
         self._bc_lock = threading.Lock()
+        self._live_pending = threading.Event()
+        self._live_inflight: int = 0
+        self._live_lock = threading.Lock()
+        self._closed: bool = False
 
         if self.backend == "none":
             print("[MlxTTS] Zero-TTS mode enabled.", flush=True)
@@ -504,19 +508,54 @@ class MlxTTSRouter:
             threading.Thread(target=self._prewarm_backchannels, daemon=True).start()
 
     def _prewarm_backchannels(self) -> None:
-        """Pre-synthesize tiny soft active-listening backchannel clips (0 ms runtime cost!)."""
-        for phrase in ("Mm-hmm.", "Right.", "Got it."):
+        """Pre-synthesize tiny soft active-listening backchannel clips (0 ms runtime cost!).
+
+        Always yields immediately to live user synthesis (`self._live_pending`) so backchannel
+        prewarming NEVER stalls first-turn TTFA after startup.
+        """
+        # Brief grace window so an immediate live turn isn't raced on startup
+        time.sleep(0.15)
+        remaining = ["Mm-hmm.", "Right.", "Got it."]
+        attempts = 0
+        while remaining and not self._closed and attempts < 12:
+            attempts += 1
+            if self._live_pending.is_set():
+                time.sleep(0.05)
+                continue
+            phrase = remaining[0]
+            aborted = False
             try:
                 parts: List[np.ndarray] = []
-                for wav, _ in self.synthesize_stream(phrase):
-                    parts.append(np.asarray(wav, dtype=np.float32).reshape(-1))
+
+                def _run_one(p: str = phrase) -> Tuple[List[np.ndarray], bool]:
+                    out_parts: List[np.ndarray] = []
+                    if self._live_pending.is_set() or self._closed or self._engine is None:
+                        return out_parts, True
+                    was_aborted = False
+                    for wav, _ in self._engine.synthesize_stream(
+                        p,
+                        cancel_check=lambda: self._live_pending.is_set() or self._closed,
+                    ):
+                        if self._live_pending.is_set() or self._closed:
+                            was_aborted = True
+                            break
+                        out_parts.append(np.asarray(wav, dtype=np.float32).reshape(-1))
+                    if self._live_pending.is_set() or self._closed:
+                        was_aborted = True
+                    return out_parts, was_aborted
+
+                parts, aborted = self._executor.submit(_run_one).result()
+                if aborted:
+                    time.sleep(0.08)
+                    continue
                 if parts:
                     clip = np.concatenate(parts)
                     clip = clip[: int(0.55 * 24000)] * 0.42
                     with self._bc_lock:
                         self._backchannel_clips.append((phrase, clip.astype(np.float32).tobytes()))
+                remaining.pop(0)
             except Exception:
-                continue
+                remaining.pop(0)
 
     def get_backchannel_clip(self) -> Optional[Tuple[str, bytes]]:
         """Return the next pre-cached soft active-listening backchannel `(label, pcm24k_f32_bytes)`."""
@@ -538,29 +577,32 @@ class MlxTTSRouter:
             return
 
         q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+        with self._live_lock:
+            self._live_inflight += 1
+            self._live_pending.set()
 
         def _run() -> None:
             try:
-                if self.backend == "kokoro":
-                    for wav, meta in self._engine.synthesize_stream(s, cancel_check=cancel_check):
-                        if cancel_check is not None and cancel_check():
-                            break
-                        q.put(("chunk", (np.asarray(wav, dtype=np.float32), meta)))
-                else:
-                    for wav, meta in self._engine.synthesize_stream(s, cancel_check=cancel_check):
-                        if cancel_check is not None and cancel_check():
-                            break
-                        q.put(("chunk", (np.asarray(wav, dtype=np.float32), meta)))
+                for wav, meta in self._engine.synthesize_stream(s, cancel_check=cancel_check):
+                    if cancel_check is not None and cancel_check():
+                        break
+                    q.put(("chunk", (np.asarray(wav, dtype=np.float32), meta)))
                 q.put(("done", None))
             except Exception as exc:
                 q.put(("error", exc))
 
         self._executor.submit(_run)
-        while True:
-            kind, payload = q.get()
-            if kind == "chunk":
-                yield payload
-            elif kind == "done":
-                return
-            elif kind == "error":
-                raise payload
+        try:
+            while True:
+                kind, payload = q.get()
+                if kind == "chunk":
+                    yield payload
+                elif kind == "done":
+                    return
+                elif kind == "error":
+                    raise payload
+        finally:
+            with self._live_lock:
+                self._live_inflight = max(0, self._live_inflight - 1)
+                if self._live_inflight == 0:
+                    self._live_pending.clear()

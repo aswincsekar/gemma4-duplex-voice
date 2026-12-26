@@ -563,23 +563,27 @@ class OverlapForkDecision:
 
 
 _ADDITIVE_CUES_RE = re.compile(
-    r"^\s*(?:and\s+also|also|and\s+what\s+about|what\s+about|how\s+about|oh\s+and|plus|too\b|maybe\s+in\b)",
+    r"^\s*(?:and\s+also|also|and\s+what\s+about|what\s+about|how\s+about|oh\s+and|plus|too\b|maybe\s+in\b|और\s+|அப்புறம்|மேலும்)",
     re.IGNORECASE,
 )
 _REPLACE_CUES_RE = re.compile(
-    r"\b(?:i\s+meant|instead\b|not\s+[a-z]+[\s,]+(?:check|try|make\s+it|use|do)|switch\s+(?:it|that)\s+to|change\s+(?:it|that)\s+to)\b",
+    r"(?:\b(?:i\s+meant|instead\b|not\s+[a-z]+[\s,]+(?:check|try|make\s+it|use|do)|switch\s+(?:it|that)\s+to|change\s+(?:it|that)\s+to|badle|bajay|badhila|maathi)\b"
+    r"|मेरा\s+मतलब|के\s+बजाय|के\s+बदले|नहीं\s+बल्कि|மாத்தி|பதிலா|இல்ல\s+இல்ல)",
     re.IGNORECASE,
 )
 _CANCEL_TOOL_CUES_RE = re.compile(
-    r"\b(?:cancel\s+(?:that|it|the\s+(?:search|check|lookup|weather|request))|never\s*mind\s+(?:checking|searching|looking)|forget\s+(?:checking|searching|that\s+lookup)|don'?t\s+(?:check|search|bother))\b",
+    r"(?:\b(?:cancel\s+(?:that|it|the\s+(?:search|check|lookup|weather|request))|never\s*mind\s+(?:checking|searching|looking)|forget\s+(?:checking|searching|that\s+lookup)|don'?t\s+(?:check|search|bother)|mat\s+(?:check|search|dhundo)|vendaam|venam)\b"
+    r"|कैंसिल\s+कर|मत\s+(?:चेक|ढूंढ|सर्च)|छोड़ो\s+मत|கேன்சல்\s+பண்ண|பண்ண\s+(?:வேணாம்|வேண்டாம்)|(?:வேணாம்|வேண்டாம்)\s+அதை|தேடாதீங்க|டேடா)",
     re.IGNORECASE,
 )
 _FLOOR_STOP_RE = re.compile(
-    r"\b(?:wait|stop|hold\s+on|pause|shut\s+up)\b",
+    r"(?:\b(?:wait|stop|hold\s+on|pause|shut\s+up|ruko|nillu|nillunga|niruthunga)\b"
+    r"|रुको|बंद\s+करो|रुकिए|நில்லு|நில்லுங்க|நிறுத்து|நிறுத்துங்க|போதும்\s+நிறுத்து)",
     re.IGNORECASE,
 )
 _HARD_STOP_CUES_RE = re.compile(
-    r"\b(?:stop|hold\s+on|wait\s+a\s+sec|never\s*mind|forget\s+(?:that|it|about)|cancel|no\s+no|actually\s+no|shut\s+up|pause)\b",
+    r"(?:\b(?:stop|hold\s+on|wait\s+a\s+sec|never\s*mind|forget\s+(?:that|it|about)|cancel|no\s+no|actually\s+no|shut\s+up|pause|ruko|chhodo|nillu|vidunga)\b"
+    r"|रुको|बंद\s+करो|छोड़ो\s+जाने\s+दो|நில்லு|நிறுத்து|அதை\s+விடுங்க|வேற\s+கேள்வி)",
     re.IGNORECASE,
 )
 
@@ -716,8 +720,8 @@ def parse_overlap_fork_output(
     elif heard and _FLOOR_STOP_RE.search(heard) and not _CANCEL_TOOL_CUES_RE.search(heard):
         intent = "INTERRUPT"
         tool_calls = []
-    # 3. Explicit tool cancellation ("cancel that lookup" / "don't check that") -> CANCEL_TOOL
-    elif intent == "CANCEL_TOOL" or (heard and _CANCEL_TOOL_CUES_RE.search(heard) and not tool_calls):
+    # 3. Explicit tool cancellation ("cancel that lookup" / "don't check that" / Hindi / Tamil cancel cues) -> CANCEL_TOOL
+    elif intent == "CANCEL_TOOL" or (heard and _CANCEL_TOOL_CUES_RE.search(heard) and not _REPLACE_CUES_RE.search(heard)):
         intent = "CANCEL_TOOL"
         tool_calls = []
     # 4. Other hard-stop cues ("never mind", "forget it", "no no") override to INTERRUPT
