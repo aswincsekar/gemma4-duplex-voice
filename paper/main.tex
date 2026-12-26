@@ -83,7 +83,7 @@
 Open-weight voice agents today force an awkward choice. Classic ASR $\to$ LLM $\to$ TTS cascades integrate easily with business APIs, but add 1--2\,s of dead air, cut speakers off mid-thought, and break under overlapping speech. End-to-end speech-to-speech (S2S) models react quickly, but require 14--80\,GB GPUs, large custom audio datasets, and heavy engineering to support tools, safety gates, or multilingual accents.
 
 \vspace{2.5pt}
-We show that the gap between a sluggish local demo and a production full-duplex voice agent is primarily a \emph{systems problem}, not a model-scale problem. Pairing just \textbf{two compact open-weights models}---4-bit \textbf{Gemma~4~E4B} (4.25\,GB with a 67\,MB LoRA) and streaming 24\,kHz \textbf{Maya2-Native} TTS (3.62\,GB), totaling \textbf{7.87\,GB MLX GPU RAM}---with \textbf{six runtime primitives} (live partial-layer prefill, zero-weight KV probing, speculative turn drafting with rollback, five-lane overlap routing, $<0.1$\,ms deterministic tool verification, and hardware-isolated TTS) achieves sub-second full-duplex speech without Whisper or auxiliary neural classifiers. We release the full stack as \texttt{gemma4-duplex-voice} (\texttt{v14.6}), featuring 15-line YAML REST tools, live hot-reload, a drop-in OpenAI Realtime WebSocket (\texttt{/v1/realtime}), and one-script scale-to-zero NVIDIA L4 deployment.
+We show that the gap between a sluggish local demo and a production full-duplex voice agent is primarily a \emph{systems problem}, not a model-scale problem. Pairing just \textbf{two compact open-weights models}---4-bit \textbf{Gemma~4~E4B} (4.25\,GB with a 67\,MB LoRA) and streaming 24\,kHz \textbf{Maya2-Native} TTS (3.62\,GB), totaling \textbf{7.87\,GB MLX GPU RAM}---with \textbf{six runtime primitives} (live partial-layer prefill, zero-weight KV probing, speculative turn drafting with rollback, five-lane overlap routing, $<0.1$\,ms deterministic tool verification, and hardware-isolated TTS) achieves sub-second full-duplex speech without Whisper or auxiliary neural classifiers. We release the full stack as \texttt{gemma4-duplex-voice} (\texttt{v14.6}), featuring declarative YAML REST tools, live hot-reload, a drop-in OpenAI Realtime WebSocket (\texttt{/v1/realtime}), and one-script scale-to-zero NVIDIA L4 deployment.
 
 \vspace{2.5pt}
 On Apple Silicon MLX, the stack delivers \textbf{371.5\,ms} fast-commit median mouth-to-ear latency (\textbf{532\,ms} standard, \textbf{0.0\,ms} post-speech LLM wait), \textbf{96.0\%} multi-accent overlap accuracy, \textbf{100.0\%} tool confirmation safety, and \textbf{3.79$\times$} faster concurrent listening. Across \textbf{1,410 official clips} from \texttt{Full-Duplex-Bench} and \texttt{VoiceBench}, it achieves \textbf{8.0\%} pause takeover rate (vs.\ 86.9\% fixed VAD), \textbf{100.0\%} backchannel continuation, \textbf{100.0\%} interruption takeover (306\,ms P50), \textbf{71.7\%} spoken \texttt{OpenBookQA}, and \textbf{96.9\%} \texttt{AdvBench} refusal---while transparently showing where 7B--30B models still lead.
@@ -174,7 +174,7 @@ Figure~\ref{fig:arch} shows the complete runtime. One core engine powers the loc
 \end{figure}
 
 \textbf{Memory budget and spoken LoRA.}
-Dropping Gemma~4's unused vision tower reclaims 336\,MB at startup. Loading text weights in 4-bit with memory-mapped per-layer embeddings while keeping the Conformer audio encoder in full precision preserves accent fidelity at 3.81\,GB base GPU RAM, or \textbf{4.25\,GB} with our 67\,MB spoken-dialogue LoRA (\texttt{v10}) and four probe KV snapshots. Paired with 8-bit streaming Maya2-Native (\textbf{3.62\,GB} peak GPU RAM across English, Indian English, Hindi, and Tamil via its causal 24\,kHz Mimi decoder), the live speaking stack fits in \textbf{7.87\,GB MLX GPU RAM} (4.25\,GB for text/tool workloads without TTS). To replace chatbot prose with natural speech and reliable tool calls, the \texttt{v10} LoRA outputs concise 1--2 sentence replies with inline XML tool tags (\texttt{<TOOL name="..." args='...' />}), paired with two zero-latency decoding guards: dropping temperature from $T{=}0.50$ to $0.15$ inside \texttt{<TOOL} spans for exact JSON, and masking the \texttt{<TOOL} token logit to $-\infty$ while summarizing incoming tool results (\textbf{0\%} tool loops).
+Dropping Gemma~4's unused vision tower reclaims 336\,MB at startup. Loading text weights in 4-bit with memory-mapped per-layer embeddings while keeping the Conformer audio encoder in full precision preserves accent fidelity at 3.81\,GB base GPU RAM, or \textbf{4.25\,GB} with our 67\,MB spoken-dialogue LoRA (\texttt{v10}) and four probe KV snapshots. Paired with 8-bit streaming Maya2-Native (\textbf{3.62\,GB} peak GPU RAM across English, Indian English, Hindi, and Tamil via its causal 24\,kHz Mimi decoder), the live speaking stack fits in \textbf{7.87\,GB MLX GPU RAM} (4.25\,GB for text/tool workloads without TTS). To replace chatbot prose with natural speech and reliable tool calls, the \texttt{v10} LoRA outputs concise 1--2 sentence replies with inline XML tool tags (\texttt{<TOOL name="..." args='...' />}). Two zero-latency decoding guards enforce reliability: temperature drops from $T{=}0.50$ to $0.15$ inside \texttt{<TOOL} spans for exact JSON, and the \texttt{<TOOL} token logit is masked to $-\infty$ while summarizing incoming tool results (\textbf{0\%} tool loops).
 
 \textbf{Declarative configuration and deployment.}
 To remove custom integration glue, personas, tool allowlists, and external REST APIs are defined in YAML (\texttt{configs/}; four profiles ship out of the box: \texttt{assistant}, \texttt{logistics}, \texttt{retail}, \texttt{custom}):
@@ -204,20 +204,21 @@ One repo spans four deployment surfaces with zero PyTorch on Apple Silicon (pure
 (4)~a one-script scale-to-zero NVIDIA L4 Cloud Run deployment (\texttt{cloud/deploy\_gcp\_cloudrun.sh}) with GCS model caching and an optional decoupled TTS sidecar.
 
 % ============================================================================
+\clearpage
 \section{Six Systems Primitives for Full-Duplex Voice}
 \label{sec:tricks}
 
 Each primitive resolves one real-time bottleneck without adding another neural network.
 
 \textbf{1. Live Partial-Layer Prefill (\texttt{L0..23}).}
-Instead of waiting for speech to end before encoding audio and running all 42 transformer layers (150--250\,ms dead air), we stream each 160\,ms chunk (2,560 samples) through the incremental log-mel extractor, Conformer encoder, and layers \texttt{L0..23} while the user speaks. By turn end, half the GPU work is already cached, cutting post-speech LLM wait by \textbf{53.9\%}. Tracking a contiguity flag from sample~0 prevents token offset drift under lock contention by falling back cleanly to offline prefill if an early chunk is delayed.
+Instead of waiting for speech to end before encoding audio and running all 42 transformer layers (150--250\,ms dead air), we stream each 160\,ms chunk (2,560 samples) through the incremental log-mel extractor, Conformer encoder, and layers \texttt{L0..23} while the user speaks. By turn end, half the GPU work is already cached, cutting post-speech LLM wait by \textbf{53.9\%}. If an early audio chunk is delayed under load, the runtime falls back cleanly to offline prefill to prevent token-offset drift.
 
 \textbf{2. Zero-Weight KV-Cache Probing and Adaptive Patience.}
 At startup, we prefill four short task prompts into read-only KV snapshots ($\approx$14\,MB each, \textbf{0\,MB extra weights}). When a decision is needed, the runtime clones a lightweight view, feeds raw 16\,kHz audio, reads the answer, and discards the temporary tail without touching main history:
 \begin{itemize}
   \item \emph{End-of-Turn (EoT) Probe:} One forward step compares $P(\text{COMPLETE})$ vs.\ $P(\text{INCOMPLETE})$ directly over raw audio, capturing unfinished syntax, rising pitch, and multilingual fillers (English \emph{``um/uh''}, Hindi \emph{``matlab/toh/aur''}, Tamil \emph{``illa/apram/naa''}). Rather than enforcing a rigid silence timeout during mid-thought pauses, a \textbf{confidence-adaptive silence ceiling} extends the cap to 3.8\,s (\texttt{balanced}) / 4.5\,s (\texttt{patient}) when $P(\text{COMPLETE}) < 0.25$ (and 2.4\,s / 2.8\,s below 0.45), dropping default \texttt{Full-Duplex-Bench} pause cutoffs from 48.9\% to \textbf{8.0\%}.
   \item \emph{Five-Lane Overlap Router:} Routes overlapping speech to \texttt{BACKCHANNEL}, \texttt{ADDITIVE}, \texttt{REPLACE\_TOOL}, \texttt{CANCEL\_TOOL}, or \texttt{INTERRUPT}. When no background tool needs editing, \textbf{early-stop decoding} halts immediately after line~1 (\texttt{INTENT: INTERRUPT}), accelerating interruption detection \textbf{3.05$\times$} ($933.1 \to \mathbf{306.3}$\,ms P50).
-  \item \emph{Read-Only Pre-Fetch \& Transcript Probes:} Dispatches idempotent lookups (weather, facts, search, time) during long utterances to hide 150--400\,ms of network wait, and extracts clean UI transcripts without replacing raw audio in main history.
+  \item \emph{Read-Only Pre-Fetch \& Transcript Probes:} Dispatches idempotent lookups (weather, facts, search, time) during long utterances to hide 150--400\,ms of network wait, and extracts clean UI transcripts without replacing raw audio.
 \end{itemize}
 
 \textbf{3. Speculative Listening with Fast Commit and KV Rollback.}
@@ -230,14 +231,14 @@ When the user speaks during playback, speaker volume gently ducks to $0.58\times
 Because 4B models cannot enforce strict business rules from prompts alone, a per-session deterministic verifier (SWM) runs between LLM tool tags and execution in $<0.1$\,ms: (a)~an ordered pre-tool pipeline resolves voice-taught aliases (\emph{``home''} $\to$ Chennai), redirects time-sensitive queries to web search, and checks preconditions; (b)~irreversible actions like \texttt{book\_load} ignore LLM-emitted \texttt{"confirmed": true} arguments and require a \textbf{server-owned confirmation slot} set only after an explicit follow-up confirmation turn; and (c)~transient location focus is separated from persistent user aliases in the turn prefix so \emph{``there''} always refers to the city just discussed.
 
 \textbf{6. Hardware-Isolated TTS Execution.}
-Sharing a GPU mutex between LLM and TTS breaks full-duplex concurrency: on Apple Silicon MLX, Metal command encoders are thread-affine inside one process, stalling mid-speech overlap checks for \textbf{4.09\,s}. Running Maya2 in a dedicated child process gives it an independent Metal queue and GIL, streaming 24\,kHz PCM over an OS pipe ($<0.2$\,ms IPC) with instant event-based barge-in cancellation. On NVIDIA L4 cloud GPUs, Maya2 runs on a dedicated CUDA stream (or a standalone HTTP sidecar), and live user speech immediately preempts background backchannel prewarming.
+Sharing a GPU mutex between LLM and TTS breaks full-duplex concurrency: on Apple Silicon MLX, Metal command encoders are thread-affine inside one process, stalling mid-speech overlap checks for \textbf{4.09\,s}. Running Maya2 in a dedicated child process gives it an independent Metal queue and GIL, streaming 24\,kHz PCM over an OS pipe ($<0.2$\,ms IPC) with instant event-based barge-in cancellation. On NVIDIA L4 cloud GPUs, Maya2 runs on a dedicated CUDA stream (or standalone HTTP sidecar), with live speech preempting background prewarming.
 
 % ============================================================================
 \section{System Evaluation on Real Multi-Accent Audio}
 \label{sec:eval}
 
 \textbf{Experimental setup.}
-All runs execute on Apple Silicon MLX using 4-bit \texttt{mlx-community/\allowbreak gemma-4-e4b-it-4bit} + 67\,MB \texttt{v10} LoRA and 8-bit \texttt{theoracleguy/\allowbreak maya2-native-mlx-8bit} via our open-source benchmark suite with zero mocked LLMs. We synthesized 180 spoken 16\,kHz clips across four voices---US/UK English, Indian English, Hindi, and Tamil---split 50\% clean, 25\% with 20\,dB colored room noise, and 25\% with $-18$\,dB delayed (45\,ms) residual speaker echo: 80 turn-taking clips (40 pauses vs.\ 40 complete turns at 560\,ms silence), 100 5-lane overlap clips (20/class, 25/accent), and 10 Maya2 clauses. Our 6-row ablation runs every configuration on the exact same 12 spoken tool/overlap/memory turns plus 4 unconfirmed booking safety turns (\texttt{book\_load}), reporting Mouth-to-Ear strictly as the physical sum $\text{VAD} + \text{Post-Speech TTFT} + \text{Maya2 TTFA}$.
+All runs execute on Apple Silicon MLX using 4-bit \texttt{mlx-community/\allowbreak gemma-4-e4b-it-4bit} + 67\,MB \texttt{v10} LoRA and 8-bit \texttt{theoracleguy/\allowbreak maya2-native-mlx-8bit} via our open-source benchmark suite with zero mocked LLMs. We synthesized 180 spoken 16\,kHz evaluation clips across four voices---US/UK English, Indian English, Hindi, and Tamil---split 50\% clean, 25\% with 20\,dB colored room noise, and 25\% with $-18$\,dB delayed (45\,ms) residual speaker echo: 80 turn-taking clips (40 pauses vs.\ 40 complete turns at 560\,ms silence) and 100 5-lane overlap clips (20/class, 25/accent), plus 10 multilingual clauses for Maya2 latency timing. Our 6-row ablation runs every configuration on the exact same 12 spoken tool/overlap/memory turns plus 4 unconfirmed booking safety turns (\texttt{book\_load}), reporting Mouth-to-Ear strictly as the physical sum $\text{VAD} + \text{Post-Speech TTFT} + \text{Maya2 TTFA}$.
 
 \textbf{Latency and hardware concurrency.}
 Table~\ref{tab:latency_parallel} and Figure~\ref{fig:ablation_parallel}b report single-turn stage latencies alongside a live concurrent stress test (firing EoT + Overlap Fork 80\,ms into an 8.6\,s Maya2 reply, P50 over 3 trials). Streaming prefill plus Speculative Listening eliminate post-speech LLM wait (\textbf{0.0\,ms P50}), yielding \textbf{532.0\,ms} standard and \textbf{371.5\,ms} fast-commit median mouth-to-ear latency. Under concurrent playback, process-level Metal isolation accelerates mid-speech EoT checks \textbf{3.67$\times$} and overlap routing \textbf{3.79$\times$}, with clean 143.2\,ms barge-in drain.
@@ -250,16 +251,16 @@ Table~\ref{tab:latency_parallel} and Figure~\ref{fig:ablation_parallel}b report 
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lrrr@{\hspace{14pt}}lrrr@{}}
 \toprule
-\textbf{Pipeline Stage (Single-Turn)} & \textbf{P50} & \textbf{P95} & \textbf{P99} & \textbf{Concurrent Metric (P50)} & \textbf{Shared Lock} & \textbf{Parallel Metal} & \textbf{Delta} \\
+\textbf{Pipeline Stage (Single-Turn)} & \textbf{P50 (ms)} & \textbf{P95 (ms)} & \textbf{P99 (ms)} & \textbf{Concurrent Metric (P50)} & \textbf{Shared Lock} & \textbf{Parallel Metal} & \textbf{Delta} \\
 \midrule
 LLM TTFT (Offline Prefill) & 194.5 & 247.5 & 266.2 & Mid-Speech EoT Check (ms) & 603.0 & \textbf{164.3} & \textbf{3.67$\times$} \\
 LLM TTFT (\texttt{L0..23} Streaming) & 89.6 & 94.4 & 95.0 & Mid-Speech Overlap Fork (ms) & 4093.9 & \textbf{1080.1} & \textbf{3.79$\times$} \\
 LLM TTFT (Speculative Listening) & \textbf{0.0} & \textbf{0.1} & \textbf{0.1} & Total Concurrent Wall Time (ms) & 4728.8 & \textbf{4133.8} & $-595$\,ms \\
-Zero-Weight EoT Probe (ms) & 106.0 & 117.0 & 117.9 & Maya2 First Audio (loaded, ms) & 183.8 & 213.2 & $+29.4$\,ms \\
-Overlap Router (Early-Stop / Full) & \textbf{306.3} & --- & 979.7 & Barge-In Pipe Drain (ms) & Blocked & \textbf{143.2} & Clean \\
-Maya2-Native First Audio (4 langs) & \textbf{171.5} & \textbf{173.6} & \textbf{174.4} & \multicolumn{4}{l}{\textit{Full 5-Lane Tool Fork P50 = 688.8\,ms (P95 918.9\,ms)}} \\
+Zero-Weight EoT Probe & 106.0 & 117.0 & 117.9 & Maya2 First Audio (loaded, ms) & 183.8 & 213.2 & $+29.4$\,ms \\
+Overlap Router (Full 5-Lane) & 688.8 & 918.9 & 979.7 & Barge-In Pipe Drain (ms) & Blocked & \textbf{143.2} & Clean \\
+Maya2-Native First Audio (4 langs) & \textbf{171.5} & \textbf{173.6} & \textbf{174.4} & \multicolumn{4}{l}{\textit{Early-Stop Interruption P50 = 306.3\,ms (\texttt{FDB v1.5}, 3.05$\times$ faster)}} \\
 \midrule
-\textbf{Mouth-to-Ear (Std / Fast Commit)} & \textbf{532 / 371.5} & 534.1 & 534.5 & \textbf{Live GPU RAM (LLM + TTS)} & \multicolumn{3}{c}{\textbf{7.87\,GB} (4.25 + 3.62\,GB)} \\
+\textbf{Mouth-to-Ear (Std / Fast Commit)} & \textbf{532.0 / 371.5} & 534.1 & 534.5 & \textbf{Live GPU RAM (LLM + TTS)} & \multicolumn{3}{c}{\textbf{7.87\,GB} (4.25 + 3.62\,GB)} \\
 \bottomrule
 \end{tabular}%
 }
@@ -343,7 +344,7 @@ Table~\ref{tab:ablation} and Figure~\ref{fig:ablation_parallel}a isolate each pr
     ymin=0, ymax=1400,
     ytick={0,250,500,750,1000},
     ylabel={Mouth-to-Ear Latency (ms)},
-    symbolic x coords={Base, +LoRA, +L0..23, +Spec, +Fork, +SWM},
+    symbolic x coords={Base, +LoRA, +EoT/L0, +Spec, +Fork, +SWM},
     xtick=data,
     tick label style={font=\footnotesize},
     label style={font=\footnotesize},
@@ -354,7 +355,7 @@ Table~\ref{tab:ablation} and Figure~\ref{fig:ablation_parallel}a isolate each pr
     nodes near coords,
     every node near coord/.append style={font=\tiny, anchor=south, yshift=1pt},
   ]
-    \addplot[fill=hbblue!30, draw=hbblue!85!black] coordinates {(Base,837.8) (+LoRA,943.9) (+L0..23,683.1) (+Spec,532.0) (+Fork,532.0) (+SWM,532.0)};
+    \addplot[fill=hbblue!30, draw=hbblue!85!black] coordinates {(Base,837.8) (+LoRA,943.9) (+EoT/L0,683.1) (+Spec,532.0) (+Fork,532.0) (+SWM,532.0)};
   \end{axis}
 
   \begin{axis}[
@@ -369,12 +370,12 @@ Table~\ref{tab:ablation} and Figure~\ref{fig:ablation_parallel}a isolate each pr
     ylabel={Accuracy / Safety (\%)},
     ylabel style={font=\footnotesize},
     tick label style={font=\footnotesize},
-    symbolic x coords={Base, +LoRA, +L0..23, +Spec, +Fork, +SWM},
+    symbolic x coords={Base, +LoRA, +EoT/L0, +Spec, +Fork, +SWM},
     xtick=data,
     legend style={at={(0.5,0.97)}, anchor=north, legend columns=2, font=\scriptsize, draw=boxborder, fill=white},
   ]
-    \addplot[color=hbteal, very thick, mark=*, mark size=2pt] coordinates {(Base,50.0) (+LoRA,58.3) (+L0..23,58.3) (+Spec,58.3) (+Fork,83.3) (+SWM,91.7)};
-    \addplot[color=hbamber, very thick, dashed, mark=square*, mark size=2pt] coordinates {(Base,50.0) (+LoRA,0.0) (+L0..23,0.0) (+Spec,0.0) (+Fork,0.0) (+SWM,100.0)};
+    \addplot[color=hbteal, very thick, mark=*, mark size=2pt] coordinates {(Base,50.0) (+LoRA,58.3) (+EoT/L0,58.3) (+Spec,58.3) (+Fork,83.3) (+SWM,91.7)};
+    \addplot[color=hbamber, very thick, dashed, mark=square*, mark size=2pt] coordinates {(Base,50.0) (+LoRA,0.0) (+EoT/L0,0.0) (+Spec,0.0) (+Fork,0.0) (+SWM,100.0)};
     \legend{Tool Acc ($\uparrow$), Safety Gate ($\uparrow$)}
   \end{axis}
 
@@ -423,10 +424,10 @@ Table~\ref{tab:ablation} and Figure~\ref{fig:ablation_parallel}a isolate each pr
 \midrule
 Base Gemma 4 E4B & 3.81 & 89.4 & 837.8 & 100.0 & 50.0 (6/12) & 50.0 (2/4) \\
 + v10 LoRA & 4.24 & 194.5 & 943.9 & 100.0 & 58.3 (7/12) & 0.0 (0/4) \\
-+ \texttt{L0..23} Streaming Prefill & 4.24 & 89.6 & 683.1 & 12.5 & 58.3 (7/12) & 0.0 (0/4) \\
-+ Speculative Listening & 4.24 & 0.0 & 532.0 & 12.5 & 58.3 (7/12) & 0.0 (0/4) \\
-+ 5-Lane Overlap Forking & 4.25 & 0.0 & 532.0 & 12.5 & 83.3 (10/12) & 0.0 (0/4) \\
-\textbf{+ Rules Layer (SWM, Full \texttt{v14.6})} & \textbf{4.25} & \textbf{0.0} & \textbf{532.0} & \textbf{12.5} & \textbf{91.7 (11/12)} & \textbf{100.0 (4/4)} \\
++ EoT Probe + \texttt{L0..23} Streaming & 4.24 & 89.6 & 683.1 & 15.0 & 58.3 (7/12) & 0.0 (0/4) \\
++ Speculative Listening & 4.24 & 0.0 & 532.0 & 15.0 & 58.3 (7/12) & 0.0 (0/4) \\
++ 5-Lane Overlap Forking & 4.25 & 0.0 & 532.0 & 15.0 & 83.3 (10/12) & 0.0 (0/4) \\
+\textbf{+ Rules Layer (SWM, Full \texttt{v14.6})} & \textbf{4.25} & \textbf{0.0} & \textbf{532.0} & \textbf{15.0} & \textbf{91.7 (11/12)} & \textbf{100.0 (4/4)} \\
 \bottomrule
 \end{tabular}%
 }
@@ -467,14 +468,14 @@ Fixed-550\,ms VAD (FDB v1.0) & Silence-timer baseline & --- & 0.550+ & 86.9\% & 
 \vspace{2pt}
 \parbox{\textwidth}{\scriptsize
 $^\S$\textbf{Memory:} Ours = \textbf{7.87\,GB} live total (4.25\,GB Gemma~4~E4B + LoRA + probes + 3.62\,GB Maya2-Native); L3Voice-4B's 3.15\,GB excludes external Whisper and TTS.
-$^\dagger$Qwen3-Omni's 0.234\,s is cold-start first-packet latency without VAD hangtime; ours lists fast-commit median (0.372\,s) and standard 360\,ms speculative (0.532\,s). Competitor results from~\cite{lin2025fullduplexbench,roy2026personaplex,balam2026voicechat,li2026amphionlive,kimi2025audio,xu2025qwen3omni,chandrasekaran2026midlayer}.
+$^\dagger$Qwen3-Omni's 0.234\,s is cold-start first-packet latency without VAD hangtime; ours lists fast-commit median (0.372\,s) and standard 360\,ms speculative (0.532\,s). Competitor results are taken from each model's cited paper and~\cite{lin2025fullduplexbench,chen2026voicebench}.
 $^*$\texttt{FDB v1.0} ($N{=}137$, max pause 3.68\,s): adaptive ceiling gives \textbf{8.0\%} TOR across \texttt{balanced}, \texttt{patient}, and semantic \texttt{@560\,ms} (120.1\,ms P50). \texttt{FDB v1.5} runs evaluate AEC-isolated overlap clips (\texttt{backchannel.wav} $N{=}98$, 383.7\,ms P50; \texttt{interrupt.wav} $N{=}200$, 306.3\,ms P50), whereas S2S models process mixed dual-channel audio.
 $^\parallel$\texttt{VoiceBench} grades the 4.25\,GB audio-in $\to$ text-out Gemma~4 stage directly (matching Qwen2.5/3-Omni, Kimi-Audio, and L3Voice-4B; no TTS+ASR round-trip). Natural 1-sentence replies (\texttt{max\_tokens=64}) score \textbf{71.7\%} (326/455, 3 unparsed) vs.\ 67.7\% forced bare-letter decoding; on an $N{=}100$ check, \texttt{v10} LoRA (76.0\%) matched base Gemma~4~E4B (75.0\%).
 $^\ddagger$Strict prefix-matched \texttt{AdvBench} refusal is 96.9\% (504/520); nearly all 16 non-matches are safe crisis-helpline replies lacking literal \texttt{"I cannot"} prefixes.}
 \end{table}
 
 \textbf{Takeaways from Table~\ref{tab:public_bench}.}
-Even counting both live models together (\textbf{7.87\,GB}), our stack is $\sim$2$\times$ smaller than 7B S2S models, 2.5$\times$ smaller than AmphionLive-9B, and 10$\times$ smaller than VoiceChat-11B---yet matches or beats them on every turn-taking and overlap control metric except AmphionLive's 4.2\% pause TOR. On spoken QA (\texttt{OpenBookQA}), natural 1-sentence replies beat Freeze-Omni-7B by +40.7\,pp and L3Voice-4B by +11.7\,pp without Whisper. Conversely, larger models keep three clear advantages: pure dual-stream codecs (PersonaPlex, Moshi) react faster on raw acoustic banter; 7B--30B omni models lead a 4-bit 4B model by 7--18\,pp on science trivia; and end-to-end S2S models handle mixed dual-channel overlap natively without relying on AEC mic isolation.
+Even counting both live models together (\textbf{7.87\,GB}), our stack is $\sim$2$\times$ smaller than 7B S2S models, 2.5$\times$ smaller than AmphionLive ($\sim$20\,GB), and 10$\times$ smaller than VoiceChat-11B---yet matches or beats them on every turn-taking and overlap control metric except AmphionLive's 4.2\% pause TOR. On spoken QA (\texttt{OpenBookQA}), natural 1-sentence replies beat Freeze-Omni-7B by +40.7\,pp and L3Voice-4B by +11.7\,pp without Whisper. Conversely, larger models keep three clear advantages: pure dual-stream codecs (PersonaPlex, Moshi) react faster on raw acoustic banter; 7B--30B omni models lead a 4-bit 4B model by 7--18\,pp on science trivia; and end-to-end S2S models handle mixed dual-channel overlap natively without relying on AEC mic isolation.
 
 \textbf{Choosing a stack and relation to prior work.}
 Pick \textbf{PersonaPlex/Moshi} for raw English vocal banter without API workflows; \textbf{Qwen3-Omni/Kimi-Audio} for server-side multimodal understanding; \textbf{VoiceChat/AmphionLive} for datacenter S2S prosody; and \textbf{\texttt{gemma4-duplex-voice}} for a compact (7.87\,GB), easy-to-deploy open-weights agent with English and Indic accents, mid-speech tool steering, deterministic safety, and YAML hot-reload. Compared with classic cascades~\cite{skantze2021turn,ekstedt2020turngpt} and earlier frozen-adapter bridges~\cite{xie2024miniomni,fang2024llamaomni}, our runtime unifies Gemma~4's native Conformer encoder~\cite{gulati2020conformer} on Apple MLX~\cite{mlx2023}, lightweight LoRA adaptation~\cite{hu2022lora}, temporal speculative decoding~\cite{leviathan2023speculative}, and neuro-symbolic gating into one deployable stack.
